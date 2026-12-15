@@ -4,6 +4,8 @@
 
 A small macOS menu bar app for Codex, Claude, and Antigravity. See which app is busy, has a new reply, or needs your input, even with notifications off.
 
+**[Download the DMG](https://github.com/yuzewang1998/DoneBar/releases/download/v1.16/DoneBar-1.16-arm64.dmg)** · Apple Silicon · macOS 14+ · [Release notes](https://github.com/yuzewang1998/DoneBar/releases/tag/v1.16)
+
 <p align="center">
   <img src="docs/images/demo-en.gif" width="708" alt="DoneBar shows work in progress, a Codex question, a completed Claude Code task, then two unread replies. Reading the Antigravity reply leaves Claude’s dot in place.">
   <br>
@@ -21,18 +23,25 @@ A small macOS menu bar app for Codex, Claude, and Antigravity. See which app is 
   <img src="docs/images/menu.png" width="254" alt="Claude and Antigravity each have a blue dot. After reading Antigravity, only Claude’s dot remains.">
 </p>
 
-## Try it on your Mac
+## Install
 
-Version **1.16** is available as a source preview. You’ll need an Apple Silicon Mac running macOS 14 or later and the Xcode Command Line Tools.
+Open the DMG, drag **DoneBar** to **Applications**, then eject the disk image. Launch DoneBar from Applications and look for its icon in the menu bar.
 
-From the directory containing this README, run
+This preview has an ad hoc signature and hasn’t been notarized by Apple. macOS may block the first launch. See [Apple’s guide to opening apps safely](https://support.apple.com/en-us/102445).
+
+<details>
+<summary>Build from source</summary>
+
+Install the Xcode Command Line Tools. From the repository root, run
 
 ```sh
 ./build.sh
 open build/DoneBar.app
 ```
 
-The script builds the app locally with an ad hoc signature. It uses system frameworks and SQLite, so you don’t need a package manager or an account. To keep using DoneBar, quit the test copy and move `build/DoneBar.app` to Applications. This preview doesn’t include a notarized installer.
+The script builds and signs a local copy using system frameworks and SQLite. To keep using it, quit the test copy and move `build/DoneBar.app` to Applications.
+
+</details>
 
 ## Panel and settings
 

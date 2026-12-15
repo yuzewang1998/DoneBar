@@ -17,6 +17,7 @@ Run these commands from the repository root on an Apple Silicon Mac.
 | Command | Coverage |
 | --- | --- |
 | `./build.sh` | Build the local app and verify its ad-hoc signature |
+| `./package-dmg.sh` | Build a fresh app, verify the disk image and write the DMG and SHA-256 checksum to `build/` |
 | `./test.sh` | Core tests with temporary files and SQLite fixtures |
 | `./test.sh watch` | Core tests plus file changes and event timing |
 | `./test.sh ui` | UI rendering, language switching, state transitions and timers |

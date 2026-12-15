@@ -4,6 +4,8 @@
 
 一个 macOS 菜单栏小工具。不开系统通知，也能随时看到 Codex、Claude 和 Antigravity 的任务状态。
 
+**[下载 DMG](https://github.com/yuzewang1998/DoneBar/releases/download/v1.16/DoneBar-1.16-arm64.dmg)** · Apple Silicon · macOS 14 及以上 · [版本说明](https://github.com/yuzewang1998/DoneBar/releases/tag/v1.16)
+
 <p align="center">
   <img src="docs/images/demo-zh.gif" width="708" alt="从任务处理中、Codex 等待回复、Claude Code 完成，到两个应用都有未读消息。查看 Antigravity 的回复后，Claude 的蓝点仍在。">
   <br>
@@ -21,16 +23,25 @@
   <img src="docs/images/menu.png" width="254" alt="Claude 和 Antigravity 各有一个蓝点，读完 Antigravity 的消息后只剩 Claude 的蓝点。">
 </p>
 
-## 从源码运行
+## 安装
 
-源码预览版 **1.16**，适用于 Apple Silicon Mac、macOS 14 及以上版本。需要安装 Xcode 命令行开发工具。在本文件所在目录执行以下命令。
+打开 DMG，把 **DoneBar** 拖入「应用程序」，然后推出磁盘映像。从「应用程序」启动 DoneBar，图标就会出现在菜单栏。
+
+当前预览版使用临时签名，未经 Apple 公证。macOS 可能会阻止首次打开。详见 [Apple 的安全打开应用指南](https://support.apple.com/zh-cn/102445)。
+
+<details>
+<summary>从源码构建</summary>
+
+安装 Xcode 命令行开发工具，在仓库根目录执行以下命令。
 
 ```sh
 ./build.sh
 open build/DoneBar.app
 ```
 
-构建脚本使用本地临时签名。长期使用时，先退出测试副本，再把生成的应用移到「应用程序」。仓库不包含已公证的安装包。
+如需长期使用，先退出测试副本，再把 `build/DoneBar.app` 移到「应用程序」。
+
+</details>
 
 ## 面板和设置
 
