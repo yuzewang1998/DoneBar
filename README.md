@@ -27,7 +27,23 @@ A small macOS menu bar app for Codex, Claude, and Antigravity. See which app is 
 
 Open the DMG, drag **DoneBar** to **Applications**, then eject the disk image. Launch DoneBar from Applications and look for its icon in the menu bar.
 
-This preview has an ad hoc signature and hasn’t been notarized by Apple. macOS may block the first launch. See [Apple’s guide to opening apps safely](https://support.apple.com/en-us/102445).
+This preview has an ad hoc signature and hasn’t been notarized by Apple. macOS may block the first launch.
+
+<details>
+<summary>First launch · macOS can’t verify the developer</summary>
+
+Continue only if you trust the source and have verified the download. **Stop if macOS reports malware, says DoneBar is damaged, or warns that it will harm your Mac.**
+
+1. After the first attempt to open DoneBar, go to **System Settings → Privacy & Security**.
+2. Scroll to **Security**. Check that the message names **DoneBar**. If **Open Anyway** is available, select it and confirm **Open**.
+
+<p align="center">
+  <img src="docs/images/first-open-en.png" width="708" alt="Illustration of Privacy &amp; Security with the Open Anyway button next to DoneBar.">
+</p>
+
+If the button is missing, see [Apple’s guide](https://support.apple.com/en-us/102445). On a managed Mac, contact your administrator.
+
+</details>
 
 <details>
 <summary>Build from source</summary>

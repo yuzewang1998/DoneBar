@@ -27,7 +27,23 @@
 
 打开 DMG，把 **DoneBar** 拖入「应用程序」，然后推出磁盘映像。从「应用程序」启动 DoneBar，图标就会出现在菜单栏。
 
-当前预览版使用临时签名，未经 Apple 公证。macOS 可能会阻止首次打开。详见 [Apple 的安全打开应用指南](https://support.apple.com/zh-cn/102445)。
+当前预览版使用临时签名，未经 Apple 公证。macOS 可能会阻止首次打开。
+
+<details>
+<summary>首次打开时提示「无法验证开发者」</summary>
+
+请先确认下载来源可信、安装包未被篡改。**如果系统提示含有恶意软件、应用已损坏或会损坏电脑，请停止安装。**
+
+1. 尝试打开 DoneBar 后，进入「系统设置」→「隐私与安全性」。
+2. 向下滚动到「安全性」，确认提示中的应用是 **DoneBar**。如果有「仍要打开」按钮，点按后再确认「打开」。
+
+<p align="center">
+  <img src="docs/images/first-open-zh.png" width="708" alt="操作示意图，左侧选中隐私与安全性，右侧 DoneBar 旁标出仍要打开按钮。">
+</p>
+
+如果找不到按钮，请查看 [Apple 官方指南](https://support.apple.com/zh-cn/102445)。如果 Mac 由单位管理，请联系管理员。
+
+</details>
 
 <details>
 <summary>从源码构建</summary>
