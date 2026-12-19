@@ -16,7 +16,7 @@ if [[ "$suite" != ui ]]; then
     swiftc Monitor.swift Tests.swift -o "$sandbox/tests"
     "$sandbox/tests"
     if [[ "$suite" == watch || "$suite" == all ]]; then
-        for mode in watch claude-watch question-latency local-latency latency; do
+        for mode in watch gravity-wait claude-watch question-latency local-latency latency; do
             "$sandbox/tests" "--$mode" > "$sandbox/$mode.log" || {
                 cat "$sandbox/$mode.log"
                 exit 1
@@ -26,7 +26,7 @@ if [[ "$suite" != ui ]]; then
     fi
 fi
 if [[ "$suite" == ui || "$suite" == all ]]; then
-    swiftc -target arm64-apple-macos14 -D PREVIEW "$repo/Monitor.swift" "$repo/DoneBar.swift" -o "$sandbox/ui"
+    swiftc -target arm64-apple-macos14 -D PREVIEW "$repo/Monitor.swift" "$repo/SoundPack.swift" "$repo/DoneBar.swift" -o "$sandbox/ui"
     mkdir "$sandbox/work"
     cd "$sandbox"
     ./ui --real-expiry

@@ -13,6 +13,6 @@ for lang in en zh-Hans; do
     cp "$lang.lproj/Localizable.strings" "$dest/Contents/Resources/$lang.lproj/"
 done
 swift Icon.swift "$dest/Contents/Resources/DoneBar.icns"
-swiftc -O -target arm64-apple-macos14 Monitor.swift DoneBar.swift -o "$dest/Contents/MacOS/DoneBar"
+swiftc -O -target arm64-apple-macos14 Monitor.swift SoundPack.swift DoneBar.swift -o "$dest/Contents/MacOS/DoneBar"
 codesign --force --sign - "$dest"
 codesign --verify --strict --verbose "$dest"

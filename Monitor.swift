@@ -125,6 +125,7 @@ private struct Running {
 private struct Activity {
     static let silenceLimit: TimeInterval = 1800
     var sessions: [Source:[String:Running]] = [:]
+    var failedTasks = Set<Source>()
     var waiting: [Source:Int] {
         let n = sessions[.codex]?.values.filter { !$0.questions.isEmpty }.count ?? 0
         return n > 0 ? [.codex:n] : [:]
@@ -222,12 +223,20 @@ private struct Activity {
             if kind == "task_started" {
                 start(source,session,turn,date)
             } else if ["task_complete","turn_aborted","turn_interrupted","task_aborted","task_failed","turn_failed","shutdown_complete"].contains(kind) {
+                if !boot, kind == "task_failed" || kind == "turn_failed",
+                   let task = sessions[source]?[session], task.turn == nil || task.turn == turn {
+                    failedTasks.insert(source)
+                }
                 stop(source,session,turn)
             } else if !boot && sessions[source]?[session] != nil {
                 sessions[source]?[session]?.lastSeen = date
             }
         case .cowork:
             if row["parent_tool_use_id"] as? String != nil { return }
+            if !boot, type == "result", row["is_error"] as? Bool == true,
+               (row["subtype"] as? String ?? "").hasPrefix("error"), sessions[source]?[session] != nil {
+                failedTasks.insert(source)
+            }
             if type == "result" || type == "error" || type == "interrupt" {
                 stop(source,session)
             } else if type == "user" || type == "assistant" || (type == "system" && row["subtype"] as? String == "init") {
@@ -235,6 +244,10 @@ private struct Activity {
             }
         case .gravity:
             let state = row["status"] as? String ?? ""
+            if !boot, sessions[source]?[session] != nil,
+               type == "ERROR_MESSAGE" || (type == "PLANNER_RESPONSE" && ["ERROR","FAILED"].contains(state)) {
+                failedTasks.insert(source)
+            }
             if ["ERROR_MESSAGE","CANCELED","CANCELLED","INTERRUPTED"].contains(type) ||
                 ["ERROR","FAILED","CANCELLED","CANCELED","INTERRUPTED"].contains(state) {
                 stop(source,session)
@@ -282,7 +295,47 @@ private func latestTurn(base:URL, thread:String) -> (id:String,status:String)? {
 struct DesktopThread: Hashable {
     let host: String
     let id: String
-    var source: Source { host == "antigravity" ? .gravity : (host == "claude-chat" ? .code : .codex) }
+    var source: Source {
+        switch host {
+        case "antigravity": return .gravity
+        case "claude-chat","claude-code","claude-cowork": return .code
+        default: return .codex
+        }
+    }
+    // External log data can supply identifiers only, never a scheme, path or prompt.
+    var deepLink: URL? {
+        var url = URLComponents()
+        if host == "claude-code" || host == "claude-cowork" {
+            guard id.range(of:#"^local_[A-Za-z0-9-]{1,64}\z"#,options:.regularExpression) != nil else { return nil }
+            url.scheme = "claude"
+            if host == "claude-code" {
+                url.host = "code"
+                url.path = "/continue"
+                url.queryItems = [URLQueryItem(name:"session",value:id)]
+            } else {
+                url.host = "claude.ai"
+                url.path = "/cowork/" + id
+            }
+        } else {
+            guard UUID(uuidString:id) != nil else { return nil }
+            if host == "claude-chat" {
+                url.scheme = "claude"
+                url.host = "claude.ai"
+                url.path = "/chat/" + id
+            } else {
+                guard host == "local" || remote else { return nil }
+                url.scheme = "codex"
+                url.host = "threads"
+                url.path = "/" + id
+                if remote {
+                    guard host.utf8.count <= 512, host != "remote-ssh-",
+                          host.rangeOfCharacter(from:.controlCharacters) == nil else { return nil }
+                    url.queryItems = [URLQueryItem(name:"hostId",value:host)]
+                }
+            }
+        }
+        return url.url
+    }
     var remote: Bool { host.hasPrefix("remote-ssh-") }
     var identity: String { host + "/" + id }
 }
@@ -395,6 +448,9 @@ struct CodexNotices {
     var unread = Set<DesktopThread>()
     var completed = Set<DesktopThread>()
     var started = Set<DesktopThread>()
+    var requests = Set<DesktopThread>()
+    var activityTimes = [DesktopThread:Date]()
+    var failedTasks = Set<Source>()
 }
 
 private struct Cursor {
@@ -763,6 +819,104 @@ private struct ClaudeChat {
 
 // The reply timestamp inside the JSON is its start. Use the write time of
 // the final response and compare it with the view time of this conversation.
+// The standalone app can remain RUNNING throughout a permission prompt.
+// Read only the waiting-step flags from its local summary. A tool call alone
+// (including one requesting wider permissions) does not imply a prompt.
+private struct GravityApprovals {
+    private(set) var waiting = Set<String>()
+    private var stamps = [Date]()
+    private var failedAt: Date?
+    private var retryAt = Date.distantPast
+
+    // CascadeTrajectorySummary.waiting_steps (8) -> step (1) -> status (4).
+    // Walk field boundaries so a matching byte sequence in tool data is ignored.
+    private static func hasWait(_ data: Data, depth: Int = 0) -> Bool {
+        var i = data.startIndex
+        func varint() -> Int? {
+            var value = 0
+            for shift in stride(from:0, through:63, by:7) {
+                guard i < data.endIndex else { return nil }
+                let byte = data[i]
+                i += 1
+                if shift == 63 && byte > 1 { return nil }
+                value |= Int(byte & 127) << shift
+                if byte < 128 { return value }
+            }
+            return nil
+        }
+        while i < data.endIndex {
+            guard let key = varint(), key >= 8 else { return false }
+            let field = key >> 3
+            switch key & 7 {
+            case 0:
+                guard let value = varint() else { return false }
+                if depth == 2 && field == 4 && value == 9 { return true } // CORTEX_STEP_STATUS_WAITING
+            case 1, 5:
+                i += key & 7 == 1 ? 8 : 4
+            case 2:
+                guard let size = varint(), size >= 0, size <= data.endIndex - i else { return false }
+                if ((depth == 0 && field == 8) || (depth == 1 && field == 1)),
+                   hasWait(data[i..<(i+size)],depth:depth+1) { return true }
+                i += size
+            default: return false
+            }
+        }
+        return false
+    }
+    private static func load(_ path:String) -> (running:Set<String>, waiting:Set<String>)? {
+        var db: OpaquePointer?
+        defer { if let db { sqlite3_close(db) } }
+        guard sqlite3_open_v2(path,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX,nil) == SQLITE_OK else { return nil }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        let sql = """
+            SELECT conversation_id, raw_summary FROM conversation_summaries
+            WHERE status = 'CASCADE_RUN_STATUS_RUNNING' AND killed = 0
+            """
+        guard sqlite3_prepare_v2(db,sql,-1,&stmt,nil) == SQLITE_OK else { return nil }
+        var running = Set<String>(), waiting = Set<String>()
+        while true {
+            switch sqlite3_step(stmt) {
+            case SQLITE_DONE: return (running,waiting)
+            case SQLITE_ROW:
+                guard let id = sqlite3_column_text(stmt,0) else { continue }
+                let session = String(cString:id)
+                running.insert(session)
+                let n = Int(sqlite3_column_bytes(stmt,1))
+                guard n > 0, n <= 8*1024*1024, let bytes = sqlite3_column_blob(stmt,1) else { continue }
+                if hasWait(Data(bytes:bytes,count:n)) { waiting.insert(session) }
+            default: return nil
+            }
+        }
+    }
+    mutating func clear() { waiting.removeAll() }
+
+    mutating func refresh(_ path:String, now:Date, activity:inout Activity) -> Bool {
+        let dates = [path,path+"-wal"].map {
+            (try? FileManager.default.attributesOfItem(atPath:$0)[.modificationDate] as? Date) ?? .distantPast
+        }
+        guard stamps != dates || (failedAt != nil && now >= retryAt) else { return false }
+        stamps = dates
+        let old = waiting
+        guard dates[0] != .distantPast, let state = Self.load(path) else {
+            // Keep an existing alert across a short write lock, retry even if
+            // unlocking the database does not change either file timestamp.
+            let since = failedAt ?? now
+            if now.timeIntervalSince(since) >= 10 { clear() }
+            failedAt = dates[0] == .distantPast && waiting.isEmpty ? nil : since
+            retryAt = now.addingTimeInterval(waiting.isEmpty ? 3 : 0.35)
+            return old != waiting
+        }
+        failedAt = nil
+        waiting = state.waiting
+        for id in old.subtracting(waiting) {
+            if state.running.contains(id) { activity.start(.gravity,id,nil,now) }
+            else { activity.stop(.gravity,id) }
+        }
+        return waiting != old
+    }
+}
+
 private struct GravityInbox {
     private static let viewed = try! NSRegularExpression(pattern:
         #"last_user_view_time\s*:\s*\{\s*seconds\s*:\s*(\d+)(?:\s+nanos\s*:\s*(\d+))?\s*\}"#)
@@ -817,10 +971,35 @@ final class Scanner {
     private var activity = Activity()
     private var desktop = DesktopTracker()
     private var fingerprint: [Date] = []
-    var waiting: [Source:Int] { activity.waiting }
+    private var approvals = GravityApprovals()
+    var waiting: [Source:Int] {
+        var result = activity.waiting
+        if !approvals.waiting.isEmpty { result[.gravity] = approvals.waiting.count }
+        return result
+    }
+    @discardableResult func pollGravity() -> Bool {
+        guard !paused.contains(.gravity) else { return false }
+        let file = root(.gravity).deletingLastPathComponent().appendingPathComponent("conversation_summaries.db")
+        return approvals.refresh(file.path,now:clock(),activity:&activity)
+    }
     func notices(_ hits:[Hit]) -> (feed:[Source], codex:CodexNotices) {
         var feed = [Source]()
         var codex = CodexNotices(unread:desktop.visibleUnread.union(sidebar.unread).union(gravity.unread))
+        for (session,task) in activity.sessions[.codex] ?? [:] where !task.questions.isEmpty {
+            if let id = threads[session] {
+                let thread = DesktopThread(host:"local",id:id)
+                codex.requests.insert(thread)
+                codex.activityTimes[thread] = task.lastSeen
+            }
+        }
+        for id in approvals.waiting { codex.requests.insert(DesktopThread(host:"antigravity",id:id)) }
+        for thread in codex.unread {
+            if let time = desktop.previous?.activity[thread] {
+                codex.activityTimes[thread] = Date(timeIntervalSince1970:Double(time)/1000)
+            }
+        }
+        codex.failedTasks = activity.failedTasks
+        activity.failedTasks.removeAll()
         codex.started = freshStarts
         freshStarts.removeAll()
         for hit in hits {
@@ -830,6 +1009,9 @@ final class Scanner {
                 if gravity.unread.contains(thread) { codex.completed.insert(thread) }
             } else if hit.source == .code && hit.key.hasPrefix("chat/") {
                 codex.completed.insert(DesktopThread(host:"claude-chat",id:hit.session))
+            } else if hit.source == .code || hit.source == .cowork {
+                let host = hit.source == .code ? "claude-code" : "claude-cowork"
+                codex.completed.insert(DesktopThread(host:host,id:hit.session))
             } else if hit.source == .codex, let id = threads[hit.session] {
                 codex.completed.insert(DesktopThread(host:"local",id:id))
             } else if hit.source == .codex, let remote = desktop.visibleUnread.first(where: { $0.identity == hit.session }) {
@@ -997,13 +1179,15 @@ final class Scanner {
             sidebar = ClaudeSidebar(home:home)
             claude.removeAll()
         }
-        if newlyPaused.contains(.gravity) { gravity = GravityInbox() }
+        if newlyPaused.contains(.gravity) { gravity = GravityInbox(); approvals = GravityApprovals() }
     }
 
     func clearActivity(_ sources:[Source]) {
+        activity.failedTasks.subtract(sources)
         for s in sources { activity.sessions[s] = nil }
         if sources.contains(.codex) { desktop.clear() }
         if sources.contains(.code) { chat.clear() }
+        if sources.contains(.gravity) { approvals.clear() }
     }
     func scan(_ sources: Set<Source> = Set(Source.allCases)) -> [Hit] {
         let sources = sources.subtracting(paused)
@@ -1139,7 +1323,7 @@ final class Scanner {
                 } catch { failures.insert(source) }
             }
         }
-        if sources.contains(.gravity) { gravity.refresh(annotationRoot) }
+        if sources.contains(.gravity) { pollGravity(); gravity.refresh(annotationRoot) }
         if sources.contains(.code) { sidebar.refresh(); hits += chat.scan(now:now) }
         if now.timeIntervalSince(lastCheck) >= 12 {
             lastCheck = now
@@ -1188,7 +1372,13 @@ final class Watcher {
             let desktopTimer = DispatchSource.makeTimerSource(queue:self.queue)
             desktopTimer.schedule(deadline:.now()+0.2,repeating:0.35,leeway:.milliseconds(40))
             desktopTimer.setEventHandler { [weak self] in
-                guard let self, let delta = self.scanner.pollDesktop() else {return}
+                guard let self else { return }
+                // Authorization changes can be WAL-only and independent of Codex.
+                let gravityChanged = self.scanner.pollGravity()
+                guard let delta = self.scanner.pollDesktop() else {
+                    if gravityChanged { self.publish([]) }
+                    return
+                }
                 if delta.local {
                     self.refresh([.codex])
                     self.queue.asyncAfter(deadline:.now()+0.35) { self.refresh([.codex]) }

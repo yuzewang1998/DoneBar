@@ -23,3 +23,14 @@ xcuserdata/
 *.mobileprovision
 *.provisionprofile
 .env*
+
+# Keep local sound packs and personal recordings out of source releases.
+*.wav
+*.ogg
+*.mp3
+*.m4a
+*.aiff
+*.caf
+*.audio
+ImportedPack.plist
+openpeon.json

@@ -8,6 +8,7 @@ Record the macOS version, DoneBar version, desktop app and mode, expected indica
 
 - `Monitor.swift` reads local records, tracks conversations and watches for changes.
 - `DoneBar.swift` contains the menu bar, dashboard, settings and preview checks.
+- `SoundPack.swift` validates user-selected OpenPeon folders and stores a local copy. Use generated fixtures in tests. Keep third-party audio out of commits and release artifacts.
 - `Tests.swift` builds temporary fixtures and exercises event ordering and detection.
 - `Icon.swift` generates the DoneBar app icon at build time.
 - `en.lproj` and `zh-Hans.lproj` contain UI strings. Update both, keeping format arguments compatible.

@@ -4,7 +4,7 @@
 
 A small macOS menu bar app for Codex, Claude, and Antigravity. See which app is busy, has a new reply, or needs your input, even with notifications off.
 
-**[Download the DMG](https://github.com/yuzewang1998/DoneBar/releases/download/v1.16/DoneBar-1.16-arm64.dmg)** · Apple Silicon · macOS 14+ · [Release notes](https://github.com/yuzewang1998/DoneBar/releases/tag/v1.16)
+**[Download the DMG](https://github.com/yuzewang1998/DoneBar/releases/download/v1.25/DoneBar-1.25-arm64.dmg)** · Apple Silicon · macOS 14+ · [Release notes](https://github.com/yuzewang1998/DoneBar/releases/tag/v1.25)
 
 <p align="center">
   <img src="docs/images/demo-en.gif" width="708" alt="DoneBar shows work in progress, a Codex question, a completed Claude Code task, then two unread replies. Reading the Antigravity reply leaves Claude’s dot in place.">
@@ -15,8 +15,8 @@ A small macOS menu bar app for Codex, Claude, and Antigravity. See which app is 
 ## In the menu bar
 
 - **Spinner** — One per busy app, even when several tasks are running.
-- **Orange question mark** — A local Codex task is waiting for your answer.
-- **Green check** — A task just finished. The check clears after eight seconds.
+- **Orange question mark** — Codex needs a reply or Antigravity has a pending approval.
+- **Green check** — A task just finished. The check clears after eight seconds or when the longer corner alert expires.
 - **Blue dot** — You have an unread reply. The dot stays until DoneBar detects that you’ve read it.
 
 <p align="center">
@@ -61,7 +61,7 @@ The script builds and signs a local copy using system frameworks and SQLite. To 
 
 ## Panel and settings
 
-Click DoneBar in the menu bar to see all three apps. Click a row to open that app, then select the conversation there. Closing the panel keeps DoneBar running.
+Click an alert icon to open the matching conversation in Codex (local or SSH) or Claude (Chat, Code or Cowork). DoneBar opens the app for Antigravity or when a session link is unavailable. Support depends on the installed app version. Clicking the label prioritizes requests for input, then the newest alert. When DoneBar is idle or only shows spinners, clicking opens the panel. Right-click or Control-click to see the panel at any time. Opening an app leaves its unread dots in place until the conversations are read.
 
 <p align="center">
   <img src="docs/images/panel-en.png" width="304" alt="The panel shows one unread conversation each for Claude and Antigravity.">
@@ -70,8 +70,29 @@ Click DoneBar in the menu bar to see all three apps. Click a row to open that ap
 
 - **Apps** — DoneBar checks common local paths on launch. Use **Auto-match** to check again, hover over a row to see its paths, or turn off individual apps.
 - **Matched** means DoneBar found the app and a readable activity file. If you see **No activity yet**, finish a conversation in the desktop app and try again.
-- **Display & Alerts** — Choose whether to show spinners and app names. Sound and Open at login are off by default.
+- **Display & Alerts** — Choose whether to show spinners and app names. Choose a system sound or one fading chime (2, 3, 5 or 8 seconds). Set corner alerts to stay for 5, 10, 15, 30, 60 or 120 seconds. Each has its own switch. Click **Test alerts** to preview. Click a banner to open the conversation that triggered it, when available.
+- **Worker voice** — Turn on **Alert sound** and choose **Worker** in the sound menu. Your Mac speaks short English lines for starts, completions, requests and detected failures. Select an event in that menu to preview or import a clip (up to 8 seconds and 5 MB). Choose a duration to return to the chime.
 - **Language** — In **Settings**, click the globe in the upper right and choose **System Default**, **English**, or **简体中文** (Simplified Chinese). DoneBar remembers your choice.
+
+## Voice alerts
+
+New installations start with **Orc Peon (TTS)** enabled. Your Mac speaks short English cues when work starts, finishes, needs your input or fails. DoneBar sends only fixed phrases to macOS speech synthesis. It includes no game recordings. Existing choices, including mute, are preserved.
+
+<p align="center">
+  <img src="docs/images/alerts-en.png" width="304" alt="Display and Alerts with Orc Peon text-to-speech selected and a 30-second corner alert.">
+</p>
+
+Right-click DoneBar → **Settings → Display & Alerts → Alert sound**. Choose **Preview Peon voice** to hear each event. Switch off **Alert sound** to keep only visual alerts.
+
+### Bring your own sounds
+
+In **Settings → Display & Alerts**, enable **Alert sound**, open its menu and choose **Import OpenPeon pack**. Select an unpacked folder or its `openpeon.json`. Review the author, declared license and events before importing. Pick a theme directly in the sound menu. DoneBar remembers your selection across restarts. Importing a pack with the same ID updates only that theme. Choose **Worker** to return to your individual clips.
+
+For a fixed clip per event, under **Alert sound → Set up a voice preset**, choose Orc Peon (`peon`), Human Peasant (`peasant`) or Pandaren Brewmaster (`wc3_brewmaster`). Select the matching local English pack folder or its `openpeon.json`. DoneBar keeps the original manifest and credits. These mappings contain no recordings. Use **Import OpenPeon pack** for the pack's default selection instead.
+
+DoneBar reads four [OpenPeon 1.0](https://openpeon.com/spec) events for work starting, finishing, needing input or failing. Missing events stay silent. Compatible clips play at random, avoiding consecutive repeats. **Pack settings** includes previews, volume, event switches and credits.
+
+[Browse third-party packs](https://openpeon.com/packs). Use only recordings you have permission to use. The GPL applies to DoneBar code. Third-party audio has its own terms and is never bundled or downloaded by DoneBar.
 
 ## What works
 
@@ -80,8 +101,8 @@ Click DoneBar in the menu bar to see all three apps. Click a row to open that ap
 | Codex on this Mac | Local session events | Desktop read state | Interactive question cards |
 | Codex over SSH | Inferred from local desktop activity | When the Mac receives a read state | No |
 | Claude Chat | Inferred from local events and cache | When cached read times are available | No |
-| Claude Code and Cowork | Desktop logs, 8-second completion alert | No | No |
-| Antigravity standalone | Local transcript | Estimated from last view time | No |
+| Claude Code and Cowork | Desktop logs, temporary green check | No | No |
+| Antigravity standalone | Local transcript | Estimated from last view time | Waiting steps in the local summary |
 
 Claude modes share one row. Cowork has been tested with synthetic events. Browser chats, standalone CLIs and Antigravity IDE are outside the supported scope. App updates can change these internal formats and cause missed or delayed alerts. A check marks the end of a turn. You still need to review the result.
 

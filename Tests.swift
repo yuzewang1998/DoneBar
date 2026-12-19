@@ -156,10 +156,84 @@ import SQLite3
         }
     }
 
+    static func gravityApprovals(_ home:URL) throws {
+        var now = Date()
+        let scanner = Scanner(home:home,clock:{now})
+        let base = scanner.root(.gravity).deletingLastPathComponent()
+        let log = scanner.root(.gravity).appendingPathComponent("alpha/.system_generated/logs/transcript_full.jsonl")
+        try FileManager.default.createDirectory(at:log.deletingLastPathComponent(),withIntermediateDirectories:true)
+        let plan = #"{"type":"PLANNER_RESPONSE","status":"DONE","step_index":67,"tool_calls":[{"name":"run_command","args":{"BypassSandbox":true}}]}"#
+        try Data(plan.utf8).write(to:log)
+        _ = scanner.scan([.gravity])
+        precondition(scanner.waiting.isEmpty && scanner.running[.gravity] == 1)
+        var db: OpaquePointer?
+        let path = base.appendingPathComponent("conversation_summaries.db").path
+        precondition(sqlite3_open(path,&db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        func sql(_ query:String) {
+            precondition(sqlite3_exec(db,query,nil,nil,nil) == SQLITE_OK)
+            Thread.sleep(forTimeInterval:0.01)
+        }
+        sql("PRAGMA journal_mode=WAL; CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, status TEXT, killed INTEGER, raw_summary BLOB)")
+        // A sanitized waiting step with index 68, unrelated metadata and an
+        // ordinary non-waiting step. No command text, paths or real IDs.
+        let approval = "42090a0508840120091044"
+        let busy = "42090a0508840120021044"
+        let prefix = "0a0361626310452802"
+        func set(_ id:String,_ blob:String,_ state:String = "RUNNING",killed:Int = 0) {
+            sql("INSERT OR REPLACE INTO conversation_summaries VALUES ('\(id)','CASCADE_RUN_STATUS_\(state)',\(killed),x'\(prefix)\(blob)')")
+        }
+        set("alpha",busy+"7a0b"+approval)
+        set("broken","42ffffffffffffffffff01")
+        set("old",approval,"IDLE")
+        set("killed",approval,killed:1)
+        _ = scanner.pollGravity()
+        precondition(scanner.waiting.isEmpty)
+        set("alpha",busy+approval+approval)
+        precondition(scanner.pollGravity() && scanner.waiting == [.gravity:1])
+        precondition(scanner.notices([]).codex.requests == [DesktopThread(host:"antigravity",id:"alpha")])
+        let restarted = Scanner(home:home)
+        _ = restarted.scan([.gravity])
+        precondition(restarted.waiting == [.gravity:1])
+        now.addTimeInterval(4000)
+        _ = scanner.scan([.gravity])
+        precondition(scanner.waiting == [.gravity:1])
+        set("beta",approval)
+        precondition(scanner.pollGravity() && scanner.waiting == [.gravity:2])
+        set("alpha","")
+        precondition(scanner.pollGravity() && scanner.waiting == [.gravity:1] && scanner.running[.gravity] == 1)
+        set("beta","","IDLE")
+        precondition(scanner.pollGravity() && scanner.waiting.isEmpty && scanner.running[.gravity] == 1)
+        set("alpha",approval)
+        _ = scanner.pollGravity()
+        scanner.setPaused([.gravity])
+        precondition(scanner.waiting.isEmpty && !scanner.pollGravity())
+        scanner.setPaused([])
+        _ = scanner.scan([.gravity])
+        precondition(scanner.waiting == [.gravity:1])
+        set("alpha","","IDLE")
+        precondition(scanner.pollGravity() && scanner.waiting.isEmpty && scanner.running.isEmpty)
+        print("PASS Antigravity WAL approvals, parallel sessions, resume, idle, pause, restart and malformed data")
+        if CommandLine.arguments.contains("--gravity-wait") {
+            set("alpha","")
+            let watch = Watcher(scanner:Scanner(home:home)) { _,_,_,active,waiting,_ in
+                if waiting[.gravity] == 1 {
+                    print("PASS Antigravity approval delivered with unchanged transcript and Codex paused")
+                    exit(0)
+                }
+            }
+            watch.start(paused:[.codex,.code])
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.5) { set("alpha",approval) }
+            DispatchQueue.main.asyncAfter(deadline:.now()+2.0) { exit(1) }
+            withExtendedLifetime(watch) { dispatchMain() }
+        }
+    }
+
     static func main() throws {
         let fm = FileManager.default
         let base = fm.temporaryDirectory.appendingPathComponent("DoneBar-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: base) }
+        try gravityApprovals(base.appendingPathComponent("gravity-approval"))
         try claudeDesktop(base.appendingPathComponent("claude-desktop"))
         let scanner = Scanner(home: base)
         let cx = scanner.root(.codex).appendingPathComponent("2026/12/20/rollout-a.jsonl")
@@ -342,6 +416,25 @@ import SQLite3
         check([.gravity],"interruption without false completion")
         precondition(scanner.running.isEmpty && scanner.waiting.isEmpty)
         var clock = Date()
+        _ = scanner.notices([])
+        try append(cx,begin)
+        try append(cx,#"{"type":"event_msg","payload":{"type":"turn_failed","turn_id":"old"}}"#)
+        try append(other,begin)
+        try append(other,abort)
+        _ = scanner.scan()
+        precondition(scanner.notices([]).codex.failedTasks.isEmpty && scanner.running[.codex] == 1)
+        try append(cx,#"{"type":"event_msg","payload":{"type":"task_failed","turn_id":"2"}}"#)
+        try append(cowork,#"{"type":"user"}"#)
+        try append(cowork,#"{"type":"result","subtype":"error","is_error":true}"#)
+        try append(ag,#"{"step_index":10,"type":"USER_INPUT","status":"DONE"}"#)
+        try append(ag,#"{"step_index":11,"type":"ERROR_MESSAGE","status":"DONE"}"#)
+        let failedBatch = scanner.notices(scanner.scan())
+        precondition(failedBatch.codex.failedTasks == [.codex,.cowork,.gravity] && failedBatch.feed.isEmpty && failedBatch.codex.completed.isEmpty)
+        precondition(scanner.notices([]).codex.failedTasks.isEmpty)
+        let quietRestart = Scanner(home:base)
+        _ = quietRestart.scan()
+        precondition(quietRestart.notices([]).codex.failedTasks.isEmpty)
+        print("PASS explicit task failures once, without replays, cancelled turns or stale failures")
         let timeout = Scanner(home:base, clock:{clock})
         _ = timeout.scan()
         try append(cx,begin)
@@ -387,6 +480,8 @@ import SQLite3
         precondition(desk.pollDesktop(force:true)?.hits.isEmpty == true && desk.running.isEmpty)
         precondition(desk.notices([]).codex.unread.isEmpty)
         print("PASS remote task without local rollout, completion, mark-read and deduplication")
+        let work = desk.notices([Hit(source:.cowork,key:"audit",session:"local_456")])
+        precondition(work.feed.isEmpty && work.codex.completed == [DesktopThread(host:"claude-cowork",id:"local_456")])
         let localID = UUID().uuidString.lowercased()
         let localThread = DesktopThread(host:"local",id:localID)
         let file = desk.root(.codex).appendingPathComponent("2026/12/15/rollout-persist.jsonl")
@@ -398,9 +493,13 @@ import SQLite3
         _ = desk.pollDesktop(force:true)
         _ = desk.scan()
         try append(file,begin)
+        try append(file,ask)
+        let pending = desk.notices(desk.scan())
+        precondition(pending.codex.requests == [localThread])
+        precondition(pending.codex.started == [localThread])
         try append(file,done.replacingOccurrences(of:"\"1\"",with:"\"2\""))
         let result = desk.notices(desk.scan())
-        precondition(result.codex.started == [localThread])
+        precondition(result.codex.requests.isEmpty)
         precondition(result.feed.isEmpty && result.codex.completed == [localThread] && result.codex.unread.isEmpty)
         exec("INSERT OR REPLACE INTO settings VALUES('global','electron-thread-read-state-v1','\(String(decoding:state,as:UTF8.self))')")
         _ = desk.pollDesktop(force:true)
@@ -506,8 +605,8 @@ import SQLite3
             withExtendedLifetime(watch) {dispatchMain()}
         }
         if CommandLine.arguments.contains("--watch") {
-            let watch = Watcher(scanner: scanner) { feed, _, _, _, _, _ in
-                if feed == [.code] { print("PASS live filesystem event"); exit(0) }
+            let watch = Watcher(scanner: scanner) { feed, _, _, _, _, notices in
+                if feed.isEmpty && notices.completed == [DesktopThread(host:"claude-code",id:"local_333")] { print("PASS live filesystem event"); exit(0) }
             }
             watch.start()
             DispatchQueue.main.asyncAfter(deadline:.now() + 1.6) {
