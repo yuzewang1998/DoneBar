@@ -12,10 +12,12 @@
 - 「未找到应用」时，请检查是否安装了桌面版。「等待首次使用」时，先在应用内完成一次对话，再点「自动匹配」。若部分文件不可读，可检查该应用的本地数据目录。
 - 应用按 Bundle ID 识别，检查正在运行的应用、系统和用户的 Applications 目录以及 macOS 登记的应用。只检查当前用户的已知记录目录，不做全盘搜索。支持启动 DoneBar 时进程环境中的绝对路径 `CODEX_HOME`。从访达启动时可能没有终端里的环境变量。
 - 「显示与提醒」里可以分别开关提示音和右上角悬浮提醒。点击「测试提醒」可预览。关掉转圈后仍可收到提醒。
-- 任务完成和新回复会显示绿色或蓝色提醒条，待回复、待授权显示橙色。悬浮时长可选 5、10、15、30、60、120 秒。点击提醒条会尝试打开触发它的会话。原有蓝点和问号按实际状态保留。开启系统「减少动态效果」后，提醒条保持静止。
+- 任务完成和新回复会显示绿色或蓝色提醒条，待回复、待授权显示橙色。悬浮提醒默认显示在所有屏幕，可选「仅主屏」。每条提醒只响一次，点击任一副本即可全部收起。悬浮时长可选 5、10、15、30、60、120 秒。点击提醒条会尝试打开触发它的会话。原有蓝点和问号按实际状态保留。开启系统「减少动态效果」后，提醒条保持静止。
 - 提示音可选系统音（Glass 或 Hero）或 2、3、5、8 秒的单次铃声。铃声自然淡出，不循环播放。短时间内的多条普通提醒只响一次，启动时恢复的旧蓝点不响铃。
 
 ## 声音主题
+
+「播放提示音 → 按应用设置」可为 Codex、Claude、Antigravity 分别指定合成语音、本地语音包或铃声。Claude Chat、Code、Cowork 共用一项。选「跟随全局」取消单独设置。可选的合成主题有兽族苦工、人族农民、熊猫酒仙。
 
 首次使用默认开启「兽族苦工（合成）」，用 macOS 语音朗读四句固定英文提示。已保存的静音和主题选择会保留。点「播放提示音」旁的菜单可逐句试听或切换主题。选择「设置声音预设」可导入有权使用的本地录音。
 
@@ -63,11 +65,11 @@
 | Codex SSH 会话 | Mac 上的 `~/.codex/.codex-global-state.sqlite` | 通过 `thread-user-activity-times-v1` 时间变化判断新活动，通过 `electron-thread-read-state-v1` 新增未读状态推断结束。仅读取两个设置项。 |
 | Claude Chat 桌面版 | `~/Library/Application Support/Claude/` 下的 `IndexedDB/https_claude.ai_0.indexeddb.leveldb/*.log` 和 `Local Storage/leveldb/*.log` | 根据同一会话的草稿和缓存记录同时移除来推测发送，或通过客户端事件队列中的发送、开始输出事件识别活动。收到带正常结束原因的回复结束事件时提醒。 |
 | Claude Code 桌面版 | `~/Library/Logs/Claude/main.log` | 本地会话的 `Mapping internal session` 和 `[Stop hook] Query completed for session` |
-| Claude Chat 未读 | Claude 应用数据目录内的 `IndexedDB/https_claude.ai_0.indexeddb.blob/<数字目录>` | 本机解压会话列表缓存，按会话编号合并重复项。未归档会话的 `last_settled_at` 晚于 `last_read_at` 时显示蓝点。仅覆盖缓存中包含这两个时间的会话，更新速度取决于 Claude 写入缓存的时间。 |
+| Claude Chat 运行和未读 | Claude 应用数据目录内的 `IndexedDB/https_claude.ai_0.indexeddb.blob/<数字目录>` | 本机解压会话列表缓存，按会话编号合并重复项。若会话明确标为 `live_status=running`，且 `live_status_started_at` 比上次结束时间新，重启时也可恢复最近 30 分钟内开始的任务。未归档会话的 `last_settled_at` 晚于 `last_read_at` 时显示蓝点。仅覆盖缓存中包含这两个时间的会话，更新速度取决于 Claude 写入缓存的时间。 |
 | Claude Cowork | `~/Library/Application Support/Claude/local-agent-mode-sessions/*/*/local_*/audit.jsonl` | 用户输入和成功的顶层 `result` |
 | Antigravity | `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript_full.jsonl` | `USER_INPUT` 表示开始，完成时为有回复正文且没有工具调用的 `PLANNER_RESPONSE`，状态为 `DONE`。以末条回复写入时间估计完成时间，与 `~/.gemini/antigravity/annotations/*.pbtxt` 的 `last_user_view_time` 比较。归档、查看或开始新一轮后收起。缺少查看记录时，新收到的提醒继续保留，重启后可能无法恢复。 |
 
-Claude Chat 的事件可能分批写入。对于已检测到发送的会话，如果客户端更新了该会话的缓存时间，且消息数比发送前增加至少两条，插件会据此推测回复结束并提前提醒。随后到达的同一轮结束事件会去重。这种推测可能受中途工具调用影响。缺少缓存记录时，插件仍使用客户端结束事件。新对话或短回复可能直接出现完成提醒，结束提示也可能延迟。若推测发送后一直没有事件确认，45 秒后停止临时转圈。客户端不写入这些事件、日志被轮换或格式改变时可能漏报。程序仅在本机读取 Claude 桌面应用的日志，不打开浏览器用户目录，不会向 Claude 发送消息。
+Claude Chat 的事件可能分批写入。对于已检测到发送的会话，如果客户端更新了该会话的缓存时间，且消息数比发送前增加至少两条，插件会据此推测回复结束并提前提醒。随后到达的同一轮结束事件会去重。这种推测可能受中途工具调用影响。缺少缓存记录时，插件仍使用客户端结束事件。新对话或短回复可能直接出现完成提醒，结束提示也可能延迟。若只有推测的发送记录，45 秒后停止临时转圈。侧栏明确标记的运行状态不受这 45 秒限制。客户端不写入这些事件、日志被轮换或格式改变时可能漏报。程序仅在本机读取 Claude 桌面应用的日志，不打开浏览器用户目录，不会向 Claude 发送消息。
 
 远程提醒依赖 Mac 上的桌面状态。DoneBar 不会发起 SSH 连接。对于启动前 30 分钟内有活动的 SSH 会话，插件从本机 `~/Library/Logs/com.openai.codex/YYYY/MM/DD/codex-desktop-*.log` 的近期记录中匹配启动后的进度事件和会话编号，收到新进度后恢复转圈。SSH 已有未读标记也会按活动记录恢复。未观察到新进度时仍会留意新增未读标记。一直看着对话时可能没有未读标记，转圈会延续到超时。其他客户端的活动、快速已读或切换账号可能导致漏报或误报。
 

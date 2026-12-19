@@ -114,4 +114,13 @@
 "preset.summary" = "%@ · One fixed clip per event, mapped locally.";
 "preset.mismatch" = "Choose the matching English pack. Its manifest must list all four recordings.";
 "peon.synth" = "Orc Peon (TTS)";
-"peon.preview" = "Preview Peon voice";
+"flash.all" = "All screens";
+"flash.primary" = "Main only";
+"flash.displays" = "Displays for corner alerts";
+"flash.duration" = "Alert duration";
+"flash.shortTime" = "%lds";
+"peasant.synth" = "Human Peasant (TTS)";
+"wc3_brewmaster.synth" = "Brewmaster (TTS)";
+"sound.apps" = "Per-app sounds";
+"sound.follow" = "Use default";
+"peon.preview" = "Preview voice";

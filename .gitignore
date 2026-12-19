@@ -34,3 +34,8 @@ xcuserdata/
 *.audio
 ImportedPack.plist
 openpeon.json
+
+# Only these three sample-free renders belong in the repository.
+!/docs/sounds/wood.wav
+!/docs/sounds/harp.wav
+!/docs/sounds/porcelain.wav

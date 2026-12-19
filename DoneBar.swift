@@ -320,7 +320,6 @@ struct AlertCue: Equatable {
         case .done, .test: return Color(red:0.25,green:0.93,blue:0.70)
         }
     }
-    var tone: String { kind == .request ? "Hero" : "Glass" }
 }
 
 // A short, nonactivating hint. No prompts, thread names or message text.
@@ -481,12 +480,38 @@ private enum WorkerLine: String, CaseIterable {
         }
     }
 
-    func utterance(peon:Bool = false) -> AVSpeechUtterance {
-        let line = AVSpeechUtterance(string:peon ? peonText : text)
-        line.voice = AVSpeechSynthesisVoice(identifier:"com.apple.eloquence.en-US.Grandpa")
-            ?? AVSpeechSynthesisVoice(language:"en-US")
-        line.rate = self == .failed ? 0.49 : 0.47
-        line.pitchMultiplier = self == .request ? 0.90 : 0.80
+    func phrase(_ theme:VoicePreset?) -> String {
+        switch theme {
+        case nil: return text
+        case .peon: return peonText
+        case .peasant:
+            switch self {
+            case .start: return "Tools ready!"
+            case .done: return "All built and ready!"
+            case .request: return "Your orders, please?"
+            case .failed: return "We hit a snag."
+            }
+        case .brewmaster:
+            switch self {
+            case .start: return "Brewing now."
+            case .done: return "Your brew is ready."
+            case .request: return "A little guidance?"
+            case .failed: return "This batch needs another try."
+            }
+        }
+    }
+
+    func utterance(_ theme:VoicePreset? = nil) -> AVSpeechUtterance {
+        let line = AVSpeechUtterance(string:phrase(theme))
+        let profile:(String,Float,Float)
+        switch theme {
+        case .peasant: profile = ("com.apple.voice.compact.en-GB.Daniel",0.51,1.07)
+        case .brewmaster: profile = ("com.apple.eloquence.en-US.Reed",0.43,0.73)
+        default: profile = ("com.apple.eloquence.en-US.Grandpa",self == .failed ? 0.49 : 0.47,0.80)
+        }
+        line.voice = AVSpeechSynthesisVoice(identifier:profile.0) ?? AVSpeechSynthesisVoice(language:"en-US")
+        line.rate = profile.1
+        line.pitchMultiplier = profile.2 + (self == .request ? 0.1 : 0)
         return line
     }
 
@@ -519,7 +544,17 @@ private final class AlertPresenter {
     private var lastStart = Date.distantPast
     private var lastClip = [String:String]()
     @discardableResult
-    func speak(_ line:WorkerLine, box:Inbox, preview:Bool = false) -> Bool {
+    func speak(_ line:WorkerLine, box:Inbox, preview:Bool = false, source:Source? = nil) -> Bool {
+        let choice = source.map { box.soundChoice(for:$0) } ?? box.soundChoice
+        if case .ring(let seconds) = choice {
+            guard line == .request || line == .done else { return false }
+            silence()
+            let urgent = line == .request
+            sound = seconds == 0 ? NSSound(named:NSSound.Name(urgent ? "Hero" : "Glass")) :
+                NSSound(data:Chime.wave(seconds:seconds,urgent:urgent))
+            if sound?.play() != true { NSSound.beep() }
+            return true
+        }
         if !preview {
             if line == .start {
                 guard Date().timeIntervalSince(lastStart) > 4, sound?.isPlaying != true,
@@ -528,8 +563,8 @@ private final class AlertPresenter {
             }
             if line == .failed && Date().timeIntervalSince(lastUrgent) < 2 { return false }
         }
-        if let pack = box.activePack {
-            guard preview || !box.mutedEvents.contains(line.category),
+        if case .pack = choice {
+            guard let pack = box.soundPack(for:choice), preview || !box.mutedEvents.contains(line.category),
                   let data = pack.pick(line.category,last:&lastClip), let clip = NSSound(data:data) else { return false }
             silence()
             sound = clip
@@ -538,8 +573,8 @@ private final class AlertPresenter {
         }
         silence()
         speaking = true
-        if box.soundChoice == .peon {
-            speech.speak(line.utterance(peon:true))
+        if case .synth(let theme) = choice {
+            speech.speak(line.utterance(theme))
         } else if let bytes = try? Data(contentsOf:line.file()), let clip = NSSound(data:bytes), clip.play() {
             sound = clip
         } else {
@@ -548,7 +583,10 @@ private final class AlertPresenter {
         return true
     }
 
-    private var panel: NSPanel?
+    private var panels = [NSPanel]()
+    private var card:FlashCard?
+    private var showingAll = true
+    private var presentationID:UUID?
     private var dismissal: Timer?
     private var current: AlertCue?
     private var sound: NSSound?
@@ -559,8 +597,10 @@ private final class AlertPresenter {
     func dismiss() {
         dismissal?.invalidate()
         dismissal = nil
-        panel?.orderOut(nil)
-        panel = nil
+        presentationID = nil
+        card = nil
+        for panel in panels { panel.orderOut(nil) }
+        panels.removeAll()
         current = nil
     }
 
@@ -571,9 +611,48 @@ private final class AlertPresenter {
     }
 
     func sync(_ box:Inbox) {
-        if !box.sound || (speaking && !box.worker) { silence() }
+        if !box.sound { silence() }
         if let playing, !box.sound || !box.stillActive(playing) { silence() }
         if let current, !box.flash || !box.stillActive(current) { dismiss() }
+        if current != nil && showingAll != box.allDisplays { refreshDisplays(box) }
+    }
+
+    // AppKit lists the primary display first. NSScreen.main follows the
+    // key window and can therefore point at a different display.
+    static func targets(_ screens:[NSRect], all:Bool) -> [NSRect] {
+        var frames = [NSRect]()
+        for area in screens where !area.isEmpty && !frames.contains(area) {
+            frames.append(area)
+            if !all { break }
+        }
+        return frames
+    }
+
+    func refreshDisplays(_ box:Inbox) {
+        guard let card else { return }
+        let frames = Self.targets(NSScreen.screens.map(\.visibleFrame),all:box.allDisplays)
+        showingAll = box.allDisplays
+        // A settings change or hot-plug only changes the windows. The same
+        // event keeps its deadline and its single audio playback.
+        for panel in panels { panel.orderOut(nil) }
+        panels.removeAll()
+        for area in frames {
+            let host = FlashHost(rootView:card)
+            let size = host.fittingSize
+            let rect = NSRect(x:area.maxX-size.width,y:area.maxY-size.height,width:size.width,height:size.height)
+            let window = NSPanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+            window.backgroundColor = .clear
+            window.isOpaque = false
+            window.hasShadow = false
+            window.hidesOnDeactivate = false
+            window.isReleasedWhenClosed = false
+            window.level = .statusBar
+            window.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.ignoresCycle,.transient]
+            window.contentView = host
+            window.setFrame(rect,display:false)
+            panels.append(window)
+            window.orderFrontRegardless()
+        }
     }
 
     func present(_ cue:AlertCue, box:Inbox, onFailure:@escaping () -> Void) {
@@ -581,46 +660,30 @@ private final class AlertPresenter {
         let urgent = cue.kind == .request
         // Group bursts but allow a request to interrupt a routine chime.
         if box.sound && (cue.kind == .test || now.timeIntervalSince(urgent ? lastUrgent : lastTone) >= 1.5) {
-            var played = true
-            if box.worker {
-                let example = WorkerLine.allCases.first { box.activePack?.supports($0.category) ?? true } ?? .start
-                played = speak(cue.kind == .test ? example : (urgent ? .request : .done),box:box,preview:cue.kind == .test)
-            } else {
-                silence()
-                sound = box.ringSeconds == 0 ? NSSound(named:NSSound.Name(cue.tone)) :
-                    NSSound(data:Chime.wave(seconds:box.ringSeconds,urgent:urgent))
-                if sound?.play() != true { NSSound.beep() }
-            }
+            let test = cue.kind == .test
+            let example = test && box.worker ?
+                WorkerLine.allCases.first { box.activePack?.supports($0.category) ?? true } : nil
+            let played = speak(example ?? (urgent ? .request : .done),box:box,
+                               preview:test,source:test ? nil : cue.source)
             if played {
                 playing = cue
                 lastTone = now
                 if urgent { lastUrgent = now }
             }
         }
-        guard box.flash, let screen = NSScreen.main ?? NSScreen.screens.first,
-              let icon = box.icons[cue.source] else { return }
+        guard box.flash, let icon = box.icons[cue.source] else { return }
         if current?.kind == .request && !urgent && cue.kind != .test { return }
         dismiss()
-        let card = FlashCard(cue:cue,icon:icon,reducedMotion:NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) { [weak self, weak box] in
-            self?.dismiss()
-            self?.silence()
+        current = cue
+        let id = UUID()
+        presentationID = id
+        card = FlashCard(cue:cue,icon:icon,reducedMotion:NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) { [weak self, weak box] in
+            guard let self, self.presentationID == id else { return }
+            self.dismiss()
+            self.silence()
             if cue.kind != .test { box?.open(cue.source,cue:cue,onFailure:onFailure) }
         }
-        let host = FlashHost(rootView:card)
-        let size = host.fittingSize
-        let rect = NSRect(x:screen.visibleFrame.maxX - size.width, y:screen.visibleFrame.maxY - size.height, width:size.width,height:size.height)
-        let window = NSPanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
-        window.backgroundColor = .clear
-        window.isOpaque = false
-        window.hasShadow = false
-        window.hidesOnDeactivate = false
-        window.isReleasedWhenClosed = false
-        window.level = .statusBar
-        window.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.ignoresCycle,.transient]
-        window.contentView = host
-        panel = window
-        current = cue
-        window.orderFrontRegardless()
+        refreshDisplays(box)
         let timer = Timer(timeInterval:TimeInterval(box.hoverSeconds),repeats:false) { [weak self] _ in self?.dismiss() }
         RunLoop.main.add(timer,forMode:.common)
         dismissal = timer
@@ -671,7 +734,9 @@ final class Inbox: ObservableObject {
     @Published var failures = Set<Source>()
     @Published var error = ""
     @Published var worker:Bool
-    @Published private var syntheticPeon:Bool
+    @Published private var syntheticTheme:VoicePreset?
+    @Published private var appSounds:[String:String]
+    private let audioPreferences:UserDefaults
     @Published var sound:Bool
     init(audioPreferences prefs:UserDefaults = defaults) {
         // Pre-theme versions stored a chime length without a workerVoice key.
@@ -679,25 +744,78 @@ final class Inbox: ObservableObject {
         let savedVoice = prefs.object(forKey:"workerVoice") as? Bool
         let hasPack = prefs.bool(forKey:"usePack")
         worker = savedVoice ?? (hasPack || !hasRing)
-        syntheticPeon = prefs.object(forKey:"syntheticPeon") as? Bool
+        audioPreferences = prefs
+        appSounds = prefs.dictionary(forKey:"appSounds") as? [String:String] ?? [:]
+        let synth = prefs.object(forKey:"syntheticPeon") as? Bool
             ?? (savedVoice == nil && !hasRing && !hasPack)
+        syntheticTheme = synth ? (prefs.string(forKey:"syntheticTheme").flatMap(VoicePreset.init) ?? .peon) : nil
         sound = prefs.object(forKey:"sound") as? Bool ?? (savedVoice == nil && !hasRing && !hasPack)
+        allDisplays = prefs.object(forKey:"allDisplays") as? Bool ?? true
         ringSeconds = Self.preference("ringSeconds",Self.ringOptions,0,store:prefs)
     }
-    fileprivate var voice:(WorkerLine,Bool) -> Void = { _,_ in }
+    fileprivate var voice:(WorkerLine,Bool,Source?) -> Void = { _,_,_ in }
     var stopSound:() -> Void = {}
     var themeNames = [String:[String:String]]()
     @Published var pack:SoundPack?
-    @Published var library:SoundLibrary?
+    @Published var library:SoundLibrary? {
+        didSet { overridePacks.removeAll() }
+    }
+    private var overridePacks = [String:SoundPack]()
     @Published var packVolume = Inbox.preference("packVolume",[25,50,75,100],100)
     @Published var mutedEvents = Set(defaults.stringArray(forKey:"mutedEvents") ?? [])
     var activePack:SoundPack? { worker ? pack : nil }
     enum SoundChoice:Hashable {
-        case peon, recording, pack(String), ring(Int)
+        case synth(VoicePreset), recording, pack(String), ring(Int)
+        var key:String {
+            switch self {
+            case .synth(let theme): return "synth:" + theme.rawValue
+            case .recording: return "recording"
+            case .pack(let id): return "pack:" + id
+            case .ring(let seconds): return "ring:" + String(seconds)
+            }
+        }
+        var isVoice:Bool {
+            if case .ring = self { return false }
+            return true
+        }
     }
     var soundChoice:SoundChoice {
         if let pack = activePack { return .pack(pack.identifier) }
-        return worker ? (syntheticPeon ? .peon : .recording) : .ring(ringSeconds)
+        return worker ? (syntheticTheme.map(SoundChoice.synth) ?? .recording) : .ring(ringSeconds)
+    }
+    var choices:[SoundChoice] {
+        VoicePreset.allCases.map(SoundChoice.synth) + [.recording] +
+            (library?.entries ?? []).map { .pack($0.id) } + Self.ringOptions.map(SoundChoice.ring)
+    }
+    func soundPack(for choice:SoundChoice) -> SoundPack? {
+        guard case .pack(let id) = choice else { return nil }
+        if let current = activePack, current.identifier == id { return current }
+        if overridePacks[id] == nil { overridePacks[id] = library?.load(id) }
+        return overridePacks[id]
+    }
+    func overrideChoice(for source:Source) -> SoundChoice? {
+        guard let key = appSounds[source.display.rawValue],
+              let choice = choices.first(where:{ $0.key == key }) else { return nil }
+        if case .pack = choice, soundPack(for:choice) == nil { return nil }
+        return choice
+    }
+    func soundChoice(for source:Source) -> SoundChoice {
+        overrideChoice(for:source) ?? soundChoice
+    }
+    func setOverride(_ choice:SoundChoice?, for source:Source) {
+        if let choice, !choices.contains(choice) { return }
+        if let choice, case .pack = choice, soundPack(for:choice) == nil { error = tr("pack.error"); return }
+        stopSound()
+        appSounds[source.display.rawValue] = choice?.key
+        overridePacks = overridePacks.filter { appSounds.values.contains(SoundChoice.pack($0.key).key) }
+        audioPreferences.set(appSounds,forKey:"appSounds")
+    }
+    func removePack(_ id:String) throws {
+        try library?.remove(id)
+        for source in Source.apps where appSounds[source.rawValue] == SoundChoice.pack(id).key {
+            setOverride(nil,for:source)
+        }
+        if soundChoice == .pack(id) { selectSound(.recording) }
     }
     func restoreThemes(_ catalog:SoundLibrary, selected:String?, enabled:Bool) {
         library = catalog
@@ -712,21 +830,23 @@ final class Inbox: ObservableObject {
         case .ring(let seconds):
             guard Inbox.ringOptions.contains(seconds) else { return }
             ringSeconds = seconds
-        case .peon, .recording: break
+        case .synth, .recording: break
         }
         stopSound()
         error = ""
         pack = next
-        syntheticPeon = choice == .peon
-        if case .ring = choice { worker = false } else { worker = true }
+        if case .synth(let theme) = choice { syntheticTheme = theme } else { syntheticTheme = nil }
+        worker = choice.isVoice
         #if !PREVIEW
         defaults.set(ringSeconds,forKey:"ringSeconds")
         defaults.set(worker,forKey:"workerVoice")
-        defaults.set(syntheticPeon,forKey:"syntheticPeon")
+        defaults.set(syntheticTheme != nil,forKey:"syntheticPeon")
+        defaults.set(syntheticTheme?.rawValue,forKey:"syntheticTheme")
         defaults.set(next != nil,forKey:"usePack")
         defaults.set(next?.identifier,forKey:"selectedPackID")
         #endif
     }
+    @Published var allDisplays:Bool
     @Published var flash = defaults.object(forKey:"flash") as? Bool ?? true
     static let ringOptions = [0,2,3,5,8]
     static let hoverOptions = [5,10,15,30,60,120]
@@ -868,8 +988,9 @@ final class Inbox: ObservableObject {
         let waiting = Source.grouped(waiting)
         if self.counts != counts { self.counts = counts }
         if self.failures != failures { self.failures = failures }
-        let began = active.keys.contains { source in
-            running[source] == nil && self.waiting[source] == nil && !quiet.contains(source) && !disabled.contains(source)
+        let began = Source.apps.first { source in
+            active[source,default:0] > 0 && running[source] == nil && self.waiting[source] == nil &&
+                !quiet.contains(source) && !disabled.contains(source) && soundChoice(for:source).isVoice
         }
         let changed = running != active || self.waiting != waiting
         let previousRequests = requests
@@ -933,11 +1054,14 @@ final class Inbox: ObservableObject {
             notify(AlertCue(source:source,kind:.reply,thread:latest(fresh.intersection(current),source)))
         } else if let source = news.first ?? Source.apps.first(where:{ s in fresh.contains { $0.source == s } }) {
             notify(AlertCue(source:source,kind:.done,thread:latest(fresh,source)))
-        } else if worker && sound && !first && !demo && visibleWaiting.isEmpty {
+        } else if sound && !first && !demo && visibleWaiting.isEmpty {
             // Audio only. Never turn a failed task or a start into an unread badge.
-            if codex.failedTasks.contains(where:{ !disabled.contains($0.display) && !quiet.contains($0.display) }) {
-                voice(.failed,false)
-            } else if began { voice(.start,false) }
+            let failed = Set(codex.failedTasks.map(\.display))
+            if let source = Source.apps.first(where:{
+                failed.contains($0) && !disabled.contains($0) && !quiet.contains($0) && soundChoice(for:$0).isVoice
+            }) {
+                voice(.failed,false,source)
+            } else if let began { voice(.start,false,began) }
         }
     }
     func clear(_ s: Source? = nil) {
@@ -1055,7 +1179,7 @@ struct Panel: View {
                 try line.install(url)
                 box.error = ""
                 box.selectSound(.recording)
-                if box.sound { box.voice(line,true) }
+                if box.sound { box.voice(line,true,nil) }
             } catch { box.error = tr("worker.invalid") }
         }
     }
@@ -1142,15 +1266,14 @@ struct Panel: View {
                             else { box.mutedEvents.insert(line.category) }
                             defaults.set(Array(box.mutedEvents),forKey:"mutedEvents")
                         }))
-                        Button(tr("worker.preview")) { box.voice(line,true) }
+                        Button(tr("worker.preview")) { box.voice(line,true,nil) }
                     }
                 }
             }
             Divider()
             Button(tr("pack.remove")) {
                 do {
-                    try box.library?.remove(pack.identifier)
-                    box.selectSound(.recording)
+                    try box.removePack(pack.identifier)
                 } catch { packError(error) }
             }
         }
@@ -1161,7 +1284,7 @@ struct Panel: View {
         let key:String, fallback:String
         switch choice {
         case .ring(let seconds): return seconds == 0 ? tr("tone.system") : tr("seconds",seconds)
-        case .peon: return tr("peon.synth")
+        case .synth(let theme): return tr(theme.rawValue + ".synth")
         case .recording:
             key = "recording"
             fallback = tr("worker")
@@ -1172,22 +1295,40 @@ struct Panel: View {
         }
         return box.themeNames[key]?[box.language.resolved().rawValue] ?? fallback
     }
+    private var perAppSounds:some View {
+        Menu(tr("sound.apps")) {
+            ForEach(Source.apps,id:\.self) { source in
+                let selected = box.overrideChoice(for:source)
+                let name = selected.map(themeName) ?? tr("sound.follow")
+                Menu(source.app + " · " + name) {
+                    Picker(source.app,selection:Binding(get:{box.overrideChoice(for:source)},set:{box.setOverride($0,for:source)})) {
+                        Text(tr("sound.follow")).tag(nil as Inbox.SoundChoice?)
+                        ForEach(box.choices,id:\.self) { choice in
+                            Text(verbatim:themeName(choice)).tag(Optional(choice))
+                        }
+                    }.pickerStyle(.inline)
+                    Divider()
+                    Button(tr("worker.preview")) {
+                        let pack = box.soundPack(for:box.soundChoice(for:source))
+                        let line = [WorkerLine.done,.request,.start,.failed].first { pack?.supports($0.category) ?? true }
+                        box.voice(line ?? .done,true,source)
+                    }
+                }
+            }
+        }
+    }
     private var soundRow:some View {
         let title = themeName(box.soundChoice)
         return Toggle(tr("sound"),isOn:Binding(get:{box.sound},set:{box.sound=$0; defaults.set($0,forKey:"sound"); box.update()}))
             .overlay(alignment:.trailing) {
                 Menu {
                     Picker(tr("sound"),selection:Binding(get:{box.soundChoice},set:box.selectSound)) {
-                        Text(tr("peon.synth")).tag(Inbox.SoundChoice.peon)
-                        Text(verbatim:themeName(.recording)).tag(Inbox.SoundChoice.recording)
-                        ForEach(box.library?.entries ?? []) { entry in
-                            Text(verbatim:themeName(.pack(entry.id))).tag(Inbox.SoundChoice.pack(entry.id))
-                        }
-                        ForEach(Inbox.ringOptions,id:\.self) { n in
-                            Text(themeName(.ring(n))).tag(Inbox.SoundChoice.ring(n))
+                        ForEach(box.choices,id:\.self) { choice in
+                            Text(verbatim:themeName(choice)).tag(choice)
                         }
                     }.pickerStyle(.inline)
                     Divider()
+                    perAppSounds
                     Menu(tr("preset.menu")) {
                         ForEach(VoicePreset.allCases,id:\.self) { preset in
                             Button(tr(preset.titleKey) + "…") { importPack(preset) }
@@ -1196,10 +1337,10 @@ struct Panel: View {
                     Button(tr("pack.import")) { importPack() }
                     if let pack = box.activePack {
                         packMenu(pack)
-                    } else if box.soundChoice == .peon {
+                    } else if case .synth = box.soundChoice {
                         Menu(tr("peon.preview")) {
                             ForEach(WorkerLine.allCases,id:\.self) { line in
-                                Button(tr("worker."+line.rawValue)) { box.voice(line,true) }
+                                Button(tr("worker."+line.rawValue)) { box.voice(line,true,nil) }
                             }
                         }
                     } else if box.worker {
@@ -1212,14 +1353,14 @@ struct Panel: View {
                         }
                         ForEach(WorkerLine.allCases,id:\.self) { line in
                             Menu(tr("worker."+line.rawValue)) {
-                                Button(tr("worker.preview")) { box.voice(line,true) }
+                                Button(tr("worker.preview")) { box.voice(line,true,nil) }
                                 Button(tr("worker.import")) { importRecording(line) }
                                 if FileManager.default.fileExists(atPath:line.file().path) {
                                     Button(tr("worker.restore")) {
                                         do {
                                             try FileManager.default.removeItem(at:line.file())
                                             box.error = ""
-                                            box.voice(line,true)
+                                            box.voice(line,true,nil)
                                         } catch { box.error = tr("worker.resetError") }
                                     }
                                 }
@@ -1231,19 +1372,36 @@ struct Panel: View {
                 .disabled(!box.sound).accessibilityLabel(tr("sound"))
             }
     }
-    private func alertRow(_ label:String, isOn:Binding<Bool>, seconds:Binding<Int>, choices:[Int]) -> some View {
-        Toggle(isOn:isOn) {
-            Text(tr(label))
-        }
-        .overlay(alignment:.trailing) {
-            Menu {
-                Picker(tr(label),selection:seconds) {
-                    ForEach(choices,id:\.self) { n in Text(n == 0 ? tr("tone.system") : tr("seconds",n)).tag(n) }
-                }.pickerStyle(.inline)
-            } label: {
-                Text(seconds.wrappedValue == 0 ? tr("tone.system") : tr("seconds",seconds.wrappedValue)).font(.system(size:12)).monospacedDigit()
-            }.menuStyle(.borderlessButton).fixedSize().padding(.trailing,47)
-                .disabled(!isOn.wrappedValue).accessibilityLabel(tr(label))
+    private var flashRow:some View {
+        Toggle(tr("flash"),isOn:Binding(get:{box.flash},set:{
+            box.flash = $0
+            defaults.set($0,forKey:"flash")
+            box.update()
+        })).overlay(alignment:.trailing) {
+            HStack(spacing:9) {
+                Menu {
+                    Picker(tr("flash.displays"),selection:Binding(get:{box.allDisplays},set:{ value in
+                        box.allDisplays = value
+                        defaults.set(value,forKey:"allDisplays")
+                        box.update()
+                    })) {
+                        Text(tr("flash.all")).tag(true)
+                        Text(tr("flash.primary")).tag(false)
+                    }.pickerStyle(.inline)
+                } label: {
+                    Text(tr(box.allDisplays ? "flash.all" : "flash.primary")).font(.system(size:12))
+                }.accessibilityLabel(tr("flash.displays")).help(tr("flash.displays"))
+                Menu {
+                    Picker(tr("flash.duration"),selection:Binding(get:{box.hoverSeconds},set:{ value in
+                        box.hoverSeconds = value
+                        defaults.set(value,forKey:"hoverSeconds")
+                    })) {
+                        ForEach(Inbox.hoverOptions,id:\.self) { n in Text(tr("seconds",n)).tag(n) }
+                    }.pickerStyle(.inline)
+                } label: {
+                    Text(tr("flash.shortTime",box.hoverSeconds)).font(.system(size:12)).monospacedDigit()
+                }.accessibilityLabel(tr("flash.duration"))
+            }.menuStyle(.borderlessButton).fixedSize().padding(.trailing,47).disabled(!box.flash)
         }
     }
     private var configuration: some View {
@@ -1269,8 +1427,7 @@ struct Panel: View {
                     Toggle(tr("names"),isOn:Binding(get:{!box.compact},set:{box.compact = !$0; defaults.set(!$0,forKey:"compact"); box.update()}))
                     Divider()
                     soundRow
-                    alertRow("flash",isOn:Binding(get:{box.flash},set:{box.flash=$0; defaults.set($0,forKey:"flash"); box.update()}),
-                             seconds:Binding(get:{box.hoverSeconds},set:{box.hoverSeconds=$0; defaults.set($0,forKey:"hoverSeconds")}),choices:Inbox.hoverOptions)
+                    flashRow
                     Toggle(tr("login"),isOn:Binding(get:{box.launch},set:box.login))
                 }.padding(.horizontal,3).padding(.vertical,4)
             } else {
@@ -1545,13 +1702,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         box.themeNames = defaults.dictionary(forKey:"themeNames") as? [String:[String:String]] ?? [:]
         box.restoreThemes(SoundLibrary(),selected:defaults.string(forKey:"selectedPackID"),enabled:defaults.bool(forKey:"usePack"))
         box.stopSound = { [weak self] in self?.presenter.silence() }
-        box.voice = { [weak self] line,preview in
+        box.voice = { [weak self] line,preview,source in
             guard let self else { return }
-            self.presenter.speak(line,box:self.box,preview:preview)
+            self.presenter.speak(line,box:self.box,preview:preview,source:source)
         }
         box.notify = { [weak self] cue in
             guard let self else { return }
             self.presenter.present(cue,box:self.box) { [weak self] in self?.showPanel() }
+        }
+        NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,
+                                               object:nil,queue:.main) { [weak self] _ in
+            guard let self else { return }
+            self.presenter.refreshDisplays(self.box)
         }
         box.update = { [weak self] in self?.refresh() }
         refresh()
@@ -1655,18 +1817,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         defer { prefs.removePersistentDomain(forName:sandbox) }
         let box = Inbox(audioPreferences:prefs)
         box.disabled = []
-        precondition(box.sound && box.soundChoice == .peon)
+        precondition(box.sound && box.soundChoice == .synth(.peon))
+        do {
+            let primary = NSRect(x:0,y:0,width:1400,height:850)
+            let above = NSRect(x:-200,y:900,width:1920,height:1050)
+            let side = NSRect(x:-1280,y:-120,width:1280,height:900)
+            let frames = [primary,above,side,primary]
+            precondition(box.allDisplays && AlertPresenter.targets(frames,all:box.allDisplays) == [primary,above,side])
+            prefs.set(false,forKey:"allDisplays")
+            let restored = Inbox(audioPreferences:prefs)
+            precondition(!restored.allDisplays && AlertPresenter.targets(frames,all:restored.allDisplays) == [primary])
+            precondition(AlertPresenter.targets([],all:true).isEmpty)
+            precondition(AlertPresenter.targets([side],all:false) == [side])
+            print("PASS all displays by default, saved primary-only, mirrored, unplugged and offset screens")
+        }
         do {
             var lines = [WorkerLine]()
-            box.voice = { line,_ in lines.append(line) }
+            box.voice = { line,_,_ in lines.append(line) }
             box.receive([],counts:[:],failures:[])
             box.receive([],counts:[:],failures:[],active:[.codex:1])
             precondition(lines == [.start] && lines[0].peonText == "Work, work.")
             let alternate = Inbox(audioPreferences:prefs)
             alternate.selectSound(.recording)
             precondition(alternate.soundChoice == .recording)
-            alternate.selectSound(.peon)
-            precondition(alternate.soundChoice == .peon)
+            alternate.selectSound(.synth(.peon))
+            precondition(alternate.soundChoice == .synth(.peon))
             prefs.set(false,forKey:"sound")
             prefs.set(5,forKey:"ringSeconds")
             let muted = Inbox(audioPreferences:prefs)
@@ -1676,12 +1851,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let recorded = Inbox(audioPreferences:prefs)
             precondition(recorded.sound && recorded.soundChoice == .recording)
             prefs.set(true,forKey:"syntheticPeon")
-            precondition(Inbox(audioPreferences:prefs).soundChoice == .peon)
+            precondition(Inbox(audioPreferences:prefs).soundChoice == .synth(.peon))
             prefs.set(false,forKey:"workerVoice")
             precondition(Inbox(audioPreferences:prefs).soundChoice == .ring(5))
             print("PASS new install Peon speech, first task, manual switch, existing voice, mute and chime preferences")
         }
-        box.voice = { _,_ in }
+        do {
+            let route = Inbox(audioPreferences:prefs)
+            route.selectSound(.ring(3))
+            route.setOverride(.synth(.peon),for:.codex)
+            route.setOverride(.synth(.peasant),for:.code)
+            route.setOverride(.synth(.brewmaster),for:.gravity)
+            let restored = Inbox(audioPreferences:prefs)
+            restored.disabled = []
+            restored.sound = true
+            precondition(restored.soundChoice(for:.cowork) == .synth(.peasant))
+            var heard = [Inbox.SoundChoice]()
+            restored.voice = { _,_,source in heard.append(restored.soundChoice(for:source!)) }
+            restored.notify = { heard.append(restored.soundChoice(for:$0.source)) }
+            restored.receive([],counts:[:],failures:[])
+            restored.receive([],counts:[:],failures:[],active:[.cowork:1])
+            restored.receive([],counts:[:],failures:[],waiting:[.gravity:1])
+            restored.receive([.codex],counts:[:],failures:[])
+            restored.receive([],counts:[:],failures:[],codex:CodexNotices(failedTasks:[.cowork]))
+            precondition(heard == [.synth(.peasant),.synth(.brewmaster),.synth(.peon),.synth(.peasant)])
+            restored.setOverride(nil,for:.cowork)
+            restored.selectSound(.ring(2))
+            precondition(restored.soundChoice(for:.code) == .ring(2))
+            restored.setOverride(.ring(8),for:.codex)
+            precondition(restored.soundChoice(for:.codex) == .ring(8))
+            restored.sound = false
+            restored.flash = false
+            restored.receive([.gravity],counts:[:],failures:[])
+            precondition(heard.count == 4)
+            for line in WorkerLine.allCases {
+                precondition(Set(VoicePreset.allCases.map { line.phrase($0) }).count == 3)
+            }
+            prefs.removeObject(forKey:"appSounds")
+            print("PASS per-app voices after restart, Cowork grouping, approvals, failures, completion, follow and mute")
+        }
+        box.voice = { _,_,_ in }
         box.receive([],counts:[:],failures:[])
         precondition(AppLanguage.system.resolved(["zh-Hans-CN"]) == .chinese)
         precondition(AppLanguage.system.resolved(["fr-FR","en-US"]) == .english)
@@ -1735,7 +1944,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             print("PASS approval priority, targeted menu clicks, retained blue dot and panel access")
         }
         do {
-            let events = Inbox()
+            let events = Inbox(audioPreferences:prefs)
             events.disabled = []
             events.sound = true
             events.flash = true
@@ -1836,14 +2045,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             print("PASS session links, alert ownership, next unread, approval priority, 30s hover and single chime lengths")
         }
         do {
-            let events = Inbox()
+            let events = Inbox(audioPreferences:prefs)
             events.disabled = []
             events.sound = true
             events.worker = true
             events.flash = false
             var spoken = [WorkerLine]()
             var cues = [AlertCue.Kind]()
-            events.voice = { line,_ in spoken.append(line) }
+            events.voice = { line,_,_ in spoken.append(line) }
             events.notify = { cues.append($0.kind) }
             func tick(_ tasks:Int, failed:Bool = false, waiting:Bool = false) {
                 events.receive([],counts:[:],failures:[.code],active:tasks > 0 ? [.codex:tasks] : [:],
@@ -1925,7 +2134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let legacy = secondRoot.appendingPathComponent("ImportedPack.plist")
             try! pack.save(to:legacy)
             var library = SoundLibrary(root:secondRoot)
-            let themes = Inbox()
+            let themes = Inbox(audioPreferences:prefs)
             themes.worker = true
             themes.restoreThemes(library,selected:nil,enabled:true)
             precondition(themes.soundChoice == .pack("local"))
@@ -1946,7 +2155,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             themes.selectSound(.recording)
             precondition(themes.activePack == nil && themes.worker)
             try! library.install(pack)
-            try! library.remove("two")
+            let scoped = Inbox(audioPreferences:prefs)
+            scoped.restoreThemes(library,selected:nil,enabled:false)
+            scoped.selectSound(.recording)
+            scoped.setOverride(.pack("two"),for:.code)
+            scoped.setOverride(.pack("three"),for:.gravity)
+            let reopened = Inbox(audioPreferences:prefs)
+            reopened.restoreThemes(library,selected:nil,enabled:false)
+            reopened.selectSound(.recording)
+            precondition(reopened.soundChoice(for:.cowork) == .pack("two"))
+            precondition(reopened.soundPack(for:reopened.soundChoice(for:.gravity))?.identifier == "three")
+            try! reopened.removePack("two")
+            precondition(reopened.soundChoice(for:.code) == .recording)
+            precondition(reopened.soundChoice(for:.gravity) == .pack("three"))
+            let persisted = prefs.dictionary(forKey:"appSounds") as? [String:String]
+            precondition(persisted == ["gravity":"pack:three"])
+            prefs.removeObject(forKey:"appSounds")
+            print("PASS per-app local packs, stored choices and fallback after deletion")
             let remaining = SoundLibrary(root:secondRoot)
             precondition(remaining.entries.count == 2 && remaining.load("local") != nil && remaining.load("three") != nil)
             print("PASS theme switching, previous selection, legacy pack, failed switch, update and scoped removal")

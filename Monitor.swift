@@ -468,7 +468,7 @@ private struct Cursor {
 // Read the desktop's own LevelDB journals as files. Never open a database for
 // writing, retain prompts, or access a browser profile.
 // Claude Desktop stores its sidebar snapshot in a Chromium IndexedDB blob.
-// Decode only locally, then retain just conversation IDs and read/settled times.
+// Decode only locally, then retain just conversation IDs and status timestamps.
 struct ClaudeSidebar {
     let root: URL
     private var previous: (URL,Date,Int)?
@@ -520,7 +520,14 @@ struct ClaudeSidebar {
         return out.count == size ? Data(out) : nil
     }
 
-    static func parse(_ packed:Data) -> [DesktopThread:Bool]? {
+    struct Status {
+        var read = Date.distantPast
+        var settled = Date.distantPast
+        var started = Date.distantPast
+        var archived = false
+        var pending:Bool { !archived && settled > read }
+    }
+    static func parse(_ packed:Data) -> [DesktopThread:Status]? {
         guard let bytes = unpack(packed), bytes.prefix(48).range(of:Data("timestampN".utf8)) != nil else { return nil }
         let read = Data("\"\u{0c}last_read_at".utf8)
         let settled = Data("\"\u{0f}last_settled_at".utf8)
@@ -529,6 +536,8 @@ struct ClaudeSidebar {
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime,.withFractionalSeconds]
         func date(_ i:inout Int) -> Date? {
+            // V8 serializes a missing read or settled time as null on a new chat.
+            if i < bytes.count, bytes[i] == 48 { i += 1; return .distantPast }
             guard i+2 <= bytes.count, bytes[i] == 34 else { return nil }
             let n = Int(bytes[i+1])
             i += 2
@@ -537,8 +546,9 @@ struct ClaudeSidebar {
             i += n
             return plain.date(from:value) ?? fractional.date(from:value)
         }
-        var states = [String:(read:Date,settled:Date)]()
-        var archived = Set<String>()
+        let running = Data("\"\u{0b}live_status\"\u{07}running".utf8)
+        let started = Data("\"\u{16}live_status_started_at".utf8)
+        var states = [DesktopThread:Status]()
         var cursor = 0
         while cursor < bytes.count, let field = bytes.range(of:read,in:cursor..<bytes.count) {
             cursor = field.upperBound
@@ -554,12 +564,21 @@ struct ClaudeSidebar {
                   bytes.range(of:read,in:pos..<token.lowerBound) == nil else { continue }
             let id = String(decoding:bytes[token.upperBound..<(token.upperBound+36)],as:UTF8.self)
             guard UUID(uuidString:id) != nil else { continue }
-            if isArchived { archived.insert(id) }
-            let old = states[id]
-            states[id] = (max(old?.read ?? .distantPast,r),max(old?.settled ?? .distantPast,s))
+            let thread = DesktopThread(host:"claude-chat",id:id)
+            var state = states[thread] ?? Status()
+            state.archived = state.archived || isArchived
+            state.read = max(state.read,r)
+            state.settled = max(state.settled,s)
+            // Only accept an explicit running flag and its timestamp from this
+            // conversation. An edit to updated_at alone is not a new turn.
+            if let flag = bytes.range(of:running,in:pos..<token.lowerBound),
+               bytes[flag.upperBound..<token.lowerBound].starts(with:started) {
+                var index = flag.upperBound + started.count
+                if let time = date(&index), index <= token.lowerBound { state.started = max(state.started,time) }
+            }
+            states[thread] = state
         }
-        guard !states.isEmpty else { return nil }
-        return Dictionary(uniqueKeysWithValues:states.map { id,t in (DesktopThread(host:"claude-chat",id:id),!archived.contains(id) && t.settled > t.read) })
+        return states.isEmpty ? nil : states
     }
 
     static func shards(_ root:URL) -> [URL] {
@@ -569,7 +588,7 @@ struct ClaudeSidebar {
             ((try? fm.contentsOfDirectory(at:store,includingPropertiesForKeys:nil)) ?? []).filter { $0.hasDirectoryPath }
         }
     }
-    mutating func refresh() {
+    mutating func refresh() -> [DesktopThread:Status] {
         let fm = FileManager.default
         let dirs = Self.shards(root)
         var candidates = [(URL,Date,Int)]()
@@ -587,12 +606,13 @@ struct ClaudeSidebar {
             guard let data = try? Data(contentsOf:item.0,options:.mappedIfSafe),
                   let next = Self.parse(data) else { continue }
             // A partial sidebar snapshot says nothing about omitted conversations.
-            for (thread,pending) in next {
-                if pending { unread.insert(thread) } else { unread.remove(thread) }
+            for (thread,state) in next {
+                if state.pending { unread.insert(thread) } else { unread.remove(thread) }
             }
             previous = item
-            break
+            return next
         }
+        return [:]
     }
 }
 
@@ -604,6 +624,8 @@ private struct ClaudeChat {
     private var drafts = [String:Date]()
     private var provisional = [String:Date]()
     private var active = [String:Date]()
+    private var sidebarActive = [String:Date]()
+    private var ended = [String:Date]()
     private var snapshots = [String:(count:Int, updated:Date)]()
     private var inferred = [String:Date]()
     private var latest = [String:Date]()
@@ -618,8 +640,34 @@ private struct ClaudeChat {
         storage = base.appendingPathComponent("Local Storage/leveldb")
         roots = [base.appendingPathComponent("IndexedDB/https_claude.ai_0.indexeddb.leveldb"),storage]
     }
-    var running: Int { Set(active.keys).union(provisional.keys).count }
-    mutating func clear() { active.removeAll(); provisional.removeAll(); drafts.removeAll(); snapshots.removeAll() }
+    var running: Int { Set(active.keys).union(provisional.keys).union(sidebarActive.keys).count }
+    mutating func clear() {
+        active.removeAll(); provisional.removeAll(); drafts.removeAll(); snapshots.removeAll()
+        sidebarActive.removeAll()
+    }
+
+    // The event queue can rotate while a long answer is streaming. Restore
+    // explicit sidebar activity on launch without replaying any old alerts.
+    mutating func reconcile(_ updates:[DesktopThread:ClaudeSidebar.Status], now:Date) {
+        sidebarActive = sidebarActive.filter { now.timeIntervalSince($0.value) < Activity.silenceLimit }
+        ended = ended.filter { now.timeIntervalSince($0.value) < Activity.silenceLimit }
+        for (thread,state) in updates {
+            let id = thread.id
+            if state.archived {
+                sidebarActive[id] = nil
+                active[id] = nil
+                provisional[id] = nil
+                continue
+            }
+            let last = max(state.settled,ended[id] ?? .distantPast)
+            if let time = active[id], time <= last { active[id] = nil }
+            if let time = provisional[id], time <= last { provisional[id] = nil }
+            if let time = sidebarActive[id], time <= last { sidebarActive[id] = nil }
+            guard state.started > last, state.started <= now.addingTimeInterval(2),
+                  now.timeIntervalSince(state.started) < Activity.silenceLimit else { continue }
+            sidebarActive[id] = state.started
+        }
+    }
 
     // A short response can be batched with its send event. An existing chat
     // invalidates BOTH the draft and the cached conversation when submitting.
@@ -688,7 +736,7 @@ private struct ClaudeChat {
     // Desktop Chat saves a compact metadata row when the finished conversation
     // is cached again. Only accept growth after a send for that exact chat.
     private mutating func metadata(_ data:Data, after:Int, now:Date) -> [Event] {
-        guard !active.isEmpty || !provisional.isEmpty else { return [] }
+        guard !active.isEmpty || !provisional.isEmpty || !sidebarActive.isEmpty else { return [] }
         let marker = Data("\"\u{0c}messageCountI".utf8)
         let updated = Data("\"\u{15}conversationUpdatedAtN".utf8)
         let key = Data("\"\u{10}conversationUuid\"$".utf8)
@@ -708,7 +756,7 @@ private struct ClaudeChat {
             guard start+36 <= data.count, start+36 > after,
                   data[(offset+8)...].starts(with:key),
                   let id = String(data:data[start..<start+36],encoding:.utf8),
-                  let since = provisional[id] ?? active[id] else { continue }
+                  let since = provisional[id] ?? active[id] ?? sidebarActive[id] else { continue }
             let ms = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset:offset,as:Double.self) }
             guard ms.isFinite && ms > 0 && ms <= (now.timeIntervalSince1970+2)*1000 else { continue }
             let time = Date(timeIntervalSince1970:ms/1000)
@@ -745,7 +793,7 @@ private struct ClaudeChat {
         provisional = provisional.filter { now.timeIntervalSince($0.value) < 45 }
         active = active.filter { now.timeIntervalSince($0.value) < 1800 }
         inferred = inferred.filter { now.timeIntervalSince($0.value) < 180 }
-        snapshots = snapshots.filter { active[$0.key] != nil || provisional[$0.key] != nil }
+        snapshots = snapshots.filter { active[$0.key] != nil || provisional[$0.key] != nil || sidebarActive[$0.key] != nil }
         latest = latest.filter { now.timeIntervalSince($0.value) < 1800 }
         seen = seen.filter { now.timeIntervalSince($0.value) < 1800 }
         var rows = [Event]()
@@ -801,6 +849,8 @@ private struct ClaudeChat {
                     provisional[id] = nil
                 }
                 snapshots[id] = nil
+                ended[id] = event.time
+                if let time = sidebarActive[id], time <= event.time { sidebarActive[id] = nil }
                 active[id] = nil
                 if let baseline, event.time >= baseline, now.timeIntervalSince(event.time) < 120,
                    ["end_turn","max_tokens","stop_sequence"].contains(event.reason) {
@@ -1324,7 +1374,11 @@ final class Scanner {
             }
         }
         if sources.contains(.gravity) { pollGravity(); gravity.refresh(annotationRoot) }
-        if sources.contains(.code) { sidebar.refresh(); hits += chat.scan(now:now) }
+        if sources.contains(.code) {
+            let updates = sidebar.refresh()
+            hits += chat.scan(now:now)
+            chat.reconcile(updates,now:now)
+        }
         if now.timeIntervalSince(lastCheck) >= 12 {
             lastCheck = now
             for (session, task) in activity.sessions[.codex] ?? [:] {

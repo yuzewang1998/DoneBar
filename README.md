@@ -70,7 +70,7 @@ Click an alert icon to open the matching conversation in Codex (local or SSH) or
 
 - **Apps** — DoneBar checks common local paths on launch. Use **Auto-match** to check again, hover over a row to see its paths, or turn off individual apps.
 - **Matched** means DoneBar found the app and a readable activity file. If you see **No activity yet**, finish a conversation in the desktop app and try again.
-- **Display & Alerts** — Choose whether to show spinners and app names. Choose a system sound or one fading chime (2, 3, 5 or 8 seconds). Set corner alerts to stay for 5, 10, 15, 30, 60 or 120 seconds. Each has its own switch. Click **Test alerts** to preview. Click a banner to open the conversation that triggered it, when available.
+- **Display & Alerts** — Choose whether to show spinners and app names. Choose a system sound or one fading chime (2, 3, 5 or 8 seconds). Corner alerts appear on **All screens** by default. Choose **Main only** to limit them to the primary display. Clicking any copy closes them all. Sound plays once. Set corner alerts to stay for 5, 10, 15, 30, 60 or 120 seconds. Each has its own switch. Click **Test alerts** to preview. Click a banner to open the conversation that triggered it, when available.
 - **Worker voice** — Turn on **Alert sound** and choose **Worker** in the sound menu. Your Mac speaks short English lines for starts, completions, requests and detected failures. Select an event in that menu to preview or import a clip (up to 8 seconds and 5 MB). Choose a duration to return to the chime.
 - **Language** — In **Settings**, click the globe in the upper right and choose **System Default**, **English**, or **简体中文** (Simplified Chinese). DoneBar remembers your choice.
 
@@ -82,9 +82,13 @@ New installations start with **Orc Peon (TTS)** enabled. Your Mac speaks short E
   <img src="docs/images/alerts-en.png" width="304" alt="Display and Alerts with Orc Peon text-to-speech selected and a 30-second corner alert.">
 </p>
 
-Right-click DoneBar → **Settings → Display & Alerts → Alert sound**. Choose **Preview Peon voice** to hear each event. Switch off **Alert sound** to keep only visual alerts.
+Right-click DoneBar → **Settings → Display & Alerts → Alert sound**. Choose **Preview voice** to hear each event. Orc Peon, Human Peasant and Brewmaster use built-in macOS voices. The voice may vary with the voices installed on your Mac.
+
+Choose **Per-app sounds** to give each app a voice, local pack or chime. Try Orc Peon for Codex, Human Peasant for Claude and Brewmaster for Antigravity. Chat, Code and Cowork share the Claude setting. **Use default** follows the global selection. Switch off **Alert sound** to keep only visual alerts.
 
 ### Bring your own sounds
+
+Try the optional synthesized WAVs [Wood](docs/sounds/wood.wav), [Harp](docs/sounds/harp.wav) and [Porcelain](docs/sounds/porcelain.wav). Download a file, select **Worker**, then choose an event and **Import audio**. These files are [generated from sine waves](docs/sounds/render.py) and available under GPL-3.0-only. They are separate from the three speech themes.
 
 In **Settings → Display & Alerts**, enable **Alert sound**, open its menu and choose **Import OpenPeon pack**. Select an unpacked folder or its `openpeon.json`. Review the author, declared license and events before importing. Pick a theme directly in the sound menu. DoneBar remembers your selection across restarts. Importing a pack with the same ID updates only that theme. Choose **Worker** to return to your individual clips.
 
@@ -100,7 +104,7 @@ DoneBar reads four [OpenPeon 1.0](https://openpeon.com/spec) events for work sta
 | --- | --- | --- | --- |
 | Codex on this Mac | Local session events | Desktop read state | Interactive question cards |
 | Codex over SSH | Inferred from local desktop activity | When the Mac receives a read state | No |
-| Claude Chat | Inferred from local events and cache | When cached read times are available | No |
+| Claude Chat | Local events and the cached sidebar running state | When cached read times are available | No |
 | Claude Code and Cowork | Desktop logs, temporary green check | No | No |
 | Antigravity standalone | Local transcript | Estimated from last view time | Waiting steps in the local summary |
 

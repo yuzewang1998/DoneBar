@@ -114,4 +114,13 @@
 "preset.summary" = "%@ · 本机按事件各选用一段固定录音。";
 "preset.mismatch" = "请选择对应的英文语音包，清单需列出预设所需的四段录音。";
 "peon.synth" = "兽族苦工（合成）";
-"peon.preview" = "试听苦工语音";
+"flash.all" = "所有屏幕";
+"flash.primary" = "仅主屏";
+"flash.displays" = "悬浮提醒显示位置";
+"flash.duration" = "悬浮时长";
+"flash.shortTime" = "%ld 秒";
+"peasant.synth" = "人族农民（合成）";
+"wc3_brewmaster.synth" = "熊猫酒仙（合成）";
+"sound.apps" = "按应用设置";
+"sound.follow" = "跟随全局";
+"peon.preview" = "试听语音";

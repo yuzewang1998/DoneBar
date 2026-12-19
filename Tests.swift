@@ -134,6 +134,49 @@ import SQLite3
         _ = restoredChat.scan()
         precondition(restoredChat.notices([]).codex.unread.isEmpty)
         print("PASS Claude sidebar startup, duplicate entries, incomplete update and read transition")
+        do {
+            let start = now.addingTimeInterval(-300)
+            func status(_ thread:String, _ begin:Date?, _ end:Date, unread:Bool = false) -> Data {
+                func stamp(_ time:Date) -> Data {
+                    let value = Data(iso.string(from:time).utf8)
+                    return Data([34,UInt8(value.count)]) + value
+                }
+                var row = Data("is_archivedF\"\u{0c}last_read_at".utf8)
+                row += stamp(unread ? end.addingTimeInterval(-10) : end)
+                row += Data("\"\u{0f}last_settled_at".utf8) + stamp(end)
+                if let begin {
+                    row += Data("\"\u{0b}live_status\"\u{07}running\"\u{16}live_status_started_at".utf8) + stamp(begin)
+                }
+                row += Data("\"\u{04}uuid\"$\(thread)".utf8)
+                return row
+            }
+            let running = status(id,start,start.addingTimeInterval(-100))
+            let stale = status(other,start.addingTimeInterval(-3600),start.addingTimeInterval(-7200))
+            try (header+running+running+stale).write(to:cache,options:.atomic)
+            let live = Scanner(home:home,clock:{now})
+            // Test a restart after the local message queue has rotated away.
+            try fm.removeItem(at:queue)
+            try fm.removeItem(at:rotated)
+            precondition(live.scan().isEmpty && live.running == [.code:1])
+            now.addTimeInterval(70)
+            try (header+stale).write(to:cache,options:.atomic)
+            precondition(live.scan().isEmpty && live.running == [.code:1])
+            try (header+running+status(id,nil,now,unread:true)).write(to:cache,options:.atomic)
+            precondition(live.scan().isEmpty && live.running.isEmpty && live.notices([]).codex.unread == [reminder])
+            now.addTimeInterval(3)
+            let next = status(id,now,now.addingTimeInterval(-3))
+            try (header+next).write(to:cache,options:.atomic)
+            try record([event("sent",id)]).write(to:queue,options:.atomic)
+            precondition(live.scan().isEmpty && live.running == [.code:1] && live.notices([]).codex.unread.isEmpty)
+            now.addTimeInterval(4)
+            try record([event("perceived_ttlt",id,"end_turn")]).write(to:queue,options:.atomic)
+            precondition(live.scan().count == 1 && live.running.isEmpty)
+            try (header+next+stale).write(to:cache,options:.atomic)
+            precondition(live.scan().isEmpty && live.running.isEmpty)
+            try (header+opened).write(to:cache,options:.atomic)
+            try fm.removeItem(at:queue)
+            print("PASS Claude long Chat restored from sidebar, stale and partial snapshots, completion and duplicate events")
+        }
         if CommandLine.arguments.contains("--claude-watch") {
             let timing = Scanner(home:home)
             var started = false
