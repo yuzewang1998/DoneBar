@@ -1047,8 +1047,8 @@ final class Inbox: ObservableObject {
         if changed || previousRequests != requests || noticesChanged || !news.isEmpty { update() }
         guard sound || flash else { return }
         let fresh = arrivals.filter { !quiet.contains($0.source) && (!first || codex.completed.contains($0)) }
-        let requests = Source.apps.first { !first && !quiet.contains($0) && newRequests[$0] != nil }
-        if let source = requests {
+        let requestSource = Source.apps.first { !first && !quiet.contains($0) && newRequests[$0] != nil }
+        if let source = requestSource {
             notify(AlertCue(source:source,kind:.request,thread:latest(newIDs,source,requests:true)))
         } else if let source = Source.apps.first(where:{ s in fresh.contains { $0.source == s && current.contains($0) } }) {
             notify(AlertCue(source:source,kind:.reply,thread:latest(fresh.intersection(current),source)))
