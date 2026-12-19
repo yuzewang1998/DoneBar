@@ -26,7 +26,7 @@
 "install.first" = "安装桌面应用后，点“自动匹配”";
 "send.first" = "在应用里发送一条消息后再匹配";
 "login.failed" = "无法更改登录项，请在系统设置中检查";
-"display" = "显示与提醒";
+"display" = "显示";
 "apps" = "应用";
 "progress" = "任务进行时显示转圈";
 "names" = "显示应用名称";
@@ -121,6 +121,6 @@
 "flash.shortTime" = "%ld 秒";
 "peasant.synth" = "人族农民（合成）";
 "wc3_brewmaster.synth" = "熊猫酒仙（合成）";
-"sound.apps" = "按应用设置";
+"sounds" = "声音";
 "sound.follow" = "跟随全局";
 "peon.preview" = "试听语音";

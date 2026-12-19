@@ -628,6 +628,17 @@ private struct ClaudeChat {
     private var ended = [String:Date]()
     private var snapshots = [String:(count:Int, updated:Date)]()
     private var inferred = [String:Date]()
+    private var starts = Set<String>()
+    mutating func takeStarts() -> Set<DesktopThread> {
+        defer { starts.removeAll() }
+        return Set(starts.map { DesktopThread(host:"claude-chat",id:$0) })
+    }
+    // Multiple channels can confirm one send. Clear the previous turn's
+    // duplicate window only for this conversation, even for a batched reply.
+    private mutating func beginTurn(_ id:String) {
+        starts.insert(id)
+        inferred[id] = nil
+    }
     private var latest = [String:Date]()
     private var seen = [String:Date]()
     private let iso: ISO8601DateFormatter = {
@@ -643,7 +654,7 @@ private struct ClaudeChat {
     var running: Int { Set(active.keys).union(provisional.keys).union(sidebarActive.keys).count }
     mutating func clear() {
         active.removeAll(); provisional.removeAll(); drafts.removeAll(); snapshots.removeAll()
-        sidebarActive.removeAll()
+        sidebarActive.removeAll(); starts.removeAll()
     }
 
     // The event queue can rotate while a long answer is streaming. Restore
@@ -665,6 +676,8 @@ private struct ClaudeChat {
             if let time = sidebarActive[id], time <= last { sidebarActive[id] = nil }
             guard state.started > last, state.started <= now.addingTimeInterval(2),
                   now.timeIntervalSince(state.started) < Activity.silenceLimit else { continue }
+            if state.started > (sidebarActive[id] ?? .distantPast),
+               active[id] == nil && provisional[id] == nil { beginTurn(id) }
             sidebarActive[id] = state.started
         }
     }
@@ -684,6 +697,7 @@ private struct ClaudeChat {
                       UUID(uuidString:id) != nil else { continue }
                 if key == draft { drafts[id] = now }
                 else if drafts.removeValue(forKey:id) != nil && active[id] == nil {
+                    beginTurn(id)
                     provisional[id] = now
                 }
             }
@@ -857,7 +871,10 @@ private struct ClaudeChat {
                     hits.append(Hit(source:.code,key:"chat/"+event.id,session:id))
                 }
             } else if event.time >= (baseline ?? now).addingTimeInterval(-45) {
-                inferred[id] = nil
+                if let baseline, event.time >= baseline,
+                   event.name.hasSuffix(".sent") || (active[id] == nil && sidebarActive[id] == nil) {
+                    beginTurn(id)
+                }
                 active[id] = event.time
             }
         }
@@ -1050,7 +1067,7 @@ final class Scanner {
         }
         codex.failedTasks = activity.failedTasks
         activity.failedTasks.removeAll()
-        codex.started = freshStarts
+        codex.started = freshStarts.union(chat.takeStarts())
         freshStarts.removeAll()
         for hit in hits {
             if hit.source == .gravity {

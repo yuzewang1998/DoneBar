@@ -4,7 +4,7 @@
 
 A small macOS menu bar app for Codex, Claude, and Antigravity. See which app is busy, has a new reply, or needs your input, even with notifications off.
 
-**[Download the DMG](https://github.com/yuzewang1998/DoneBar/releases/download/v1.25/DoneBar-1.25-arm64.dmg)** · Apple Silicon · macOS 14+ · [Release notes](https://github.com/yuzewang1998/DoneBar/releases/tag/v1.25)
+**[Download the DMG](https://github.com/yuzewang1998/DoneBar/releases/download/v1.26/DoneBar-1.26-arm64.dmg)** · Apple Silicon · macOS 14+ · [Release notes](https://github.com/yuzewang1998/DoneBar/releases/tag/v1.26)
 
 <p align="center">
   <img src="docs/images/demo-en.gif" width="708" alt="DoneBar shows work in progress, a Codex question, a completed Claude Code task, then two unread replies. Reading the Antigravity reply leaves Claude’s dot in place.">
@@ -70,7 +70,8 @@ Click an alert icon to open the matching conversation in Codex (local or SSH) or
 
 - **Apps** — DoneBar checks common local paths on launch. Use **Auto-match** to check again, hover over a row to see its paths, or turn off individual apps.
 - **Matched** means DoneBar found the app and a readable activity file. If you see **No activity yet**, finish a conversation in the desktop app and try again.
-- **Display & Alerts** — Choose whether to show spinners and app names. Choose a system sound or one fading chime (2, 3, 5 or 8 seconds). Corner alerts appear on **All screens** by default. Choose **Main only** to limit them to the primary display. Clicking any copy closes them all. Sound plays once. Set corner alerts to stay for 5, 10, 15, 30, 60 or 120 seconds. Each has its own switch. Click **Test alerts** to preview. Click a banner to open the conversation that triggered it, when available.
+- **Display** — Show progress spinners and app names. Set corner alerts to **All screens** (default) or **Main only** and choose 5, 10, 15, 30, 60 or 120 seconds. A new alert replaces only its own app’s spinner.
+- **Sounds** — Choose a default sound or pick one per app. Ordinary alerts arriving within 1.5 seconds share one banner and one sound. Click a row to open that conversation when supported. The other rows stay on all selected displays. Requests for input appear first and can interrupt an ordinary sound.
 - **Worker voice** — Turn on **Alert sound** and choose **Worker** in the sound menu. Your Mac speaks short English lines for starts, completions, requests and detected failures. Select an event in that menu to preview or import a clip (up to 8 seconds and 5 MB). Choose a duration to return to the chime.
 - **Language** — In **Settings**, click the globe in the upper right and choose **System Default**, **English**, or **简体中文** (Simplified Chinese). DoneBar remembers your choice.
 
@@ -79,18 +80,19 @@ Click an alert icon to open the matching conversation in Codex (local or SSH) or
 New installations start with **Orc Peon (TTS)** enabled. Your Mac speaks short English cues when work starts, finishes, needs your input or fails. DoneBar sends only fixed phrases to macOS speech synthesis. It includes no game recordings. Existing choices, including mute, are preserved.
 
 <p align="center">
-  <img src="docs/images/alerts-en.png" width="304" alt="Display and Alerts with Orc Peon text-to-speech selected and a 30-second corner alert.">
+  <img src="docs/images/alerts-en.png" width="304" alt="Display settings with 30-second alerts on all screens.">
+  <img src="docs/images/sounds-en.png" width="304" alt="Sounds settings with a voice selector and preview button for each app.">
 </p>
 
-Right-click DoneBar → **Settings → Display & Alerts → Alert sound**. Choose **Preview voice** to hear each event. Orc Peon, Human Peasant and Brewmaster use built-in macOS voices. The voice may vary with the voices installed on your Mac.
+Right-click DoneBar → **Settings → Sounds → Alert sound**. Choose **Preview voice** to hear each event. Orc Peon, Human Peasant and Brewmaster use built-in macOS voices. The voice may vary with the voices installed on your Mac.
 
-Choose **Per-app sounds** to give each app a voice, local pack or chime. Try Orc Peon for Codex, Human Peasant for Claude and Brewmaster for Antigravity. Chat, Code and Cowork share the Claude setting. **Use default** follows the global selection. Switch off **Alert sound** to keep only visual alerts.
+Pick a sound on each app’s row and click the play button to preview it. Try Orc Peon for Codex, Human Peasant for Claude and Brewmaster for Antigravity. Chat, Code and Cowork share the Claude setting. **Use default** follows the global selection. Switch off **Alert sound** to keep only visual alerts.
 
 ### Bring your own sounds
 
 Try the optional synthesized WAVs [Wood](docs/sounds/wood.wav), [Harp](docs/sounds/harp.wav) and [Porcelain](docs/sounds/porcelain.wav). Download a file, select **Worker**, then choose an event and **Import audio**. These files are [generated from sine waves](docs/sounds/render.py) and available under GPL-3.0-only. They are separate from the three speech themes.
 
-In **Settings → Display & Alerts**, enable **Alert sound**, open its menu and choose **Import OpenPeon pack**. Select an unpacked folder or its `openpeon.json`. Review the author, declared license and events before importing. Pick a theme directly in the sound menu. DoneBar remembers your selection across restarts. Importing a pack with the same ID updates only that theme. Choose **Worker** to return to your individual clips.
+In **Settings → Sounds**, enable **Alert sound**, open its menu and choose **Import OpenPeon pack**. Select an unpacked folder or its `openpeon.json`. Review the author, declared license and events before importing. Pick a theme directly in the sound menu. DoneBar remembers your selection across restarts. Importing a pack with the same ID updates only that theme. Choose **Worker** to return to your individual clips.
 
 For a fixed clip per event, under **Alert sound → Set up a voice preset**, choose Orc Peon (`peon`), Human Peasant (`peasant`) or Pandaren Brewmaster (`wc3_brewmaster`). Select the matching local English pack folder or its `openpeon.json`. DoneBar keeps the original manifest and credits. These mappings contain no recordings. Use **Import OpenPeon pack** for the pack's default selection instead.
 

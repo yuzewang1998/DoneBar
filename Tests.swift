@@ -101,6 +101,23 @@ import SQLite3
         try record([early,final]).write(to:rotated,options:.atomic)
         precondition(scanner.scan().isEmpty && scanner.running.isEmpty)
         print("PASS Claude metadata updates only the matching turn, delayed events do not re-alert")
+        do {
+            _ = scanner.notices([])
+            let target = DesktopThread(host:"claude-chat",id:id)
+            now.addTimeInterval(1)
+            try append(keys,draft+remove)
+            precondition(scanner.scan().isEmpty && scanner.notices([]).codex.started == [target])
+            precondition(scanner.notices([]).codex.started.isEmpty)
+            now.addTimeInterval(1)
+            let follow = try record([event("sent",id),event("perceived_ttlt",id,"end_turn")])
+            try follow.write(to:queue,options:.atomic)
+            let reply = scanner.notices(scanner.scan()).codex
+            precondition(reply.started == [target] && reply.completed == [target])
+            try follow.write(to:queue,options:.atomic)
+            let replay = scanner.notices(scanner.scan()).codex
+            precondition(replay.started.isEmpty && replay.completed.isEmpty)
+            print("PASS Claude follow-up, matching draft, batched send plus reply and queue replay")
+        }
         let sidebar = ClaudeSidebar(home:home).root.appendingPathComponent("17/04")
         try fm.createDirectory(at:sidebar,withIntermediateDirectories:true)
         let cache = sidebar.appendingPathComponent("42f")
@@ -158,6 +175,7 @@ import SQLite3
             try fm.removeItem(at:queue)
             try fm.removeItem(at:rotated)
             precondition(live.scan().isEmpty && live.running == [.code:1])
+            precondition(live.notices([]).codex.started == [reminder])
             now.addTimeInterval(70)
             try (header+stale).write(to:cache,options:.atomic)
             precondition(live.scan().isEmpty && live.running == [.code:1])

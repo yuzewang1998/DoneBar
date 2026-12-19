@@ -26,7 +26,7 @@
 "install.first" = "Install the desktop app, then click Auto-match.";
 "send.first" = "Send a message in the app, then click Auto-match.";
 "login.failed" = "Check Login Items in System Settings";
-"display" = "Display & Alerts";
+"display" = "Display";
 "apps" = "Apps";
 "progress" = "Show progress spinner";
 "names" = "Show app names";
@@ -121,6 +121,6 @@
 "flash.shortTime" = "%lds";
 "peasant.synth" = "Human Peasant (TTS)";
 "wc3_brewmaster.synth" = "Brewmaster (TTS)";
-"sound.apps" = "Per-app sounds";
+"sounds" = "Sounds";
 "sound.follow" = "Use default";
 "peon.preview" = "Preview voice";

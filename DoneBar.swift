@@ -82,8 +82,7 @@ extension Source {
     }
 }
 
-// Brief completion alerts preempt motion. A persistent unread badge only
-// replaces its own source, so it cannot hide another app for hours.
+// Each app occupies one slot. Its own pending alerts take precedence over motion.
 struct StatusLine {
     struct Entry {
         let source: Source
@@ -122,12 +121,10 @@ struct StatusLine {
         return labels.joined(separator:" · ")
     }
     init(_ counts: [Source:Int], active: [Source:Int] = [:], waiting: [Source:Int] = [:], pins:[Source:Int] = [:]) {
-        let transient = counts.contains { source,count in count > pins[source,default:0] }
-        let pauseMotion = transient || waiting.values.contains { $0 > 0 }
         entries = Source.apps.compactMap { source in
             let count = counts[source,default:0]
-            let running = !pauseMotion && count == 0 && active[source,default:0] > 0
             let questions = waiting[source,default:0]
+            let running = questions == 0 && count == 0 && active[source,default:0] > 0
             guard count > 0 || running || questions > 0 else { return nil }
             let unread = min(count,pins[source,default:0])
             return Entry(source:source, count:count-unread, active:running, waiting:questions, unread:unread)
@@ -320,14 +317,30 @@ struct AlertCue: Equatable {
         case .done, .test: return Color(red:0.25,green:0.93,blue:0.70)
         }
     }
+    var priority:Int {
+        switch kind {
+        case .request: return 3
+        case .reply: return 2
+        case .done: return 1
+        case .test: return 0
+        }
+    }
+    // One actionable row per application. An approval always wins for its
+    // own app. Preserve the incoming order for cues with equal priority.
+    static func grouped(_ incoming:[Self], keeping previous:[Self] = []) -> [Self] {
+        let candidates = incoming + previous
+        return candidates.sorted { $0.priority > $1.priority }.reduce(into:[]) { result, cue in
+            if !result.contains(where:{ $0.source == cue.source }) { result.append(cue) }
+        }
+    }
 }
 
-// A short, nonactivating hint. No prompts, thread names or message text.
+// No prompts, thread names or message text appear in the banner.
 struct FlashCard: View {
-    let cue: AlertCue
-    let icon: NSImage
+    var cues: [AlertCue]
+    let icons: [Source:NSImage]
     let reducedMotion: Bool
-    let open: () -> Void
+    let open: (AlertCue) -> Void
     private let start = Date()
     var body: some View {
         TimelineView(.animation(minimumInterval:1.0/30,paused:reducedMotion)) { context in
@@ -336,34 +349,44 @@ struct FlashCard: View {
         }
     }
     private func card(intensity:Double) -> some View {
-        Button(action:open) {
-            HStack(spacing:11) {
-                Image(nsImage:icon).resizable().interpolation(.high).frame(width:39,height:39)
-                VStack(alignment:.leading,spacing:3) {
-                    Text(cue.source.app).font(.system(size:14,weight:.semibold)).foregroundStyle(.white)
-                    HStack(spacing:5) {
-                        Image(systemName:cue.symbol)
-                        Text(cue.title)
-                    }.font(.system(size:13,weight:.semibold)).foregroundStyle(cue.color)
+        let tint = cues.first?.color ?? Color.clear
+        return VStack(spacing:0) {
+            ForEach(cues,id:\.source) { cue in
+                if cue != cues.first {
+                    Divider().background(.white.opacity(0.16)).padding(.horizontal,14)
                 }
-                Spacer(minLength:0)
-                if cue.kind != .test {
-                    Image(systemName:"arrow.up.right").font(.system(size:14,weight:.medium)).foregroundStyle(.white.opacity(0.8))
-                }
+                Button { open(cue) } label: {
+                    HStack(spacing:11) {
+                        if let icon = icons[cue.source] {
+                            Image(nsImage:icon).resizable().interpolation(.high).frame(width:39,height:39)
+                        }
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(cue.source.app).font(.system(size:14,weight:.semibold)).foregroundStyle(.white)
+                            HStack(spacing:5) {
+                                Image(systemName:cue.symbol)
+                                Text(cue.title)
+                            }.font(.system(size:13,weight:.semibold)).foregroundStyle(cue.color)
+                        }
+                        Spacer(minLength:0)
+                        if cue.kind != .test {
+                            Image(systemName:"arrow.up.right").font(.system(size:14,weight:.medium)).foregroundStyle(.white.opacity(0.8))
+                        }
+                    }
+                    .lineLimit(1).padding(.leading,12).padding(.trailing,17)
+                    .frame(width:242,height:cues.count == 1 ? 66 : 58)
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain)
             }
-            .lineLimit(1).padding(.leading,12).padding(.trailing,17)
-            .frame(width:242,height:66)
-            .background(Color(red:0.07,green:0.10,blue:0.15))
-            .overlay(alignment:.leading) {
-                LinearGradient(colors:[cue.color.opacity(0.06 + 0.28 * intensity),.clear],startPoint:.leading,endPoint:.trailing)
-                    .frame(width:60).allowsHitTesting(false)
-            }
-            .clipShape(RoundedRectangle(cornerRadius:17))
-            .overlay(RoundedRectangle(cornerRadius:17).strokeBorder(cue.color.opacity(0.38 + 0.62 * intensity),lineWidth:2))
-            .shadow(color:cue.color.opacity(0.1 + 0.42 * intensity),radius:8)
-            .contentShape(RoundedRectangle(cornerRadius:17))
-        }.buttonStyle(.plain)
-        .frame(width:276,height:100)
+        }
+        .background(Color(red:0.07,green:0.10,blue:0.15))
+        .overlay(alignment:.leading) {
+            LinearGradient(colors:[tint.opacity(0.06 + 0.28 * intensity),.clear],startPoint:.leading,endPoint:.trailing)
+                .frame(width:60).allowsHitTesting(false)
+        }
+        .clipShape(RoundedRectangle(cornerRadius:17))
+        .overlay(RoundedRectangle(cornerRadius:17).strokeBorder(tint.opacity(0.38 + 0.62 * intensity),lineWidth:2).allowsHitTesting(false))
+        .shadow(color:tint.opacity(0.1 + 0.42 * intensity),radius:8)
+        .padding(17)
     }
 }
 
@@ -588,7 +611,8 @@ private final class AlertPresenter {
     private var showingAll = true
     private var presentationID:UUID?
     private var dismissal: Timer?
-    private var current: AlertCue?
+    private static let burst:TimeInterval = 1.5
+    private var lastBanner = Date.distantPast
     private var sound: NSSound?
     private var playing: AlertCue?
     private var lastTone = Date.distantPast
@@ -601,7 +625,6 @@ private final class AlertPresenter {
         card = nil
         for panel in panels { panel.orderOut(nil) }
         panels.removeAll()
-        current = nil
     }
 
     func silence() {
@@ -613,8 +636,9 @@ private final class AlertPresenter {
     func sync(_ box:Inbox) {
         if !box.sound { silence() }
         if let playing, !box.sound || !box.stillActive(playing) { silence() }
-        if let current, !box.flash || !box.stillActive(current) { dismiss() }
-        if current != nil && showingAll != box.allDisplays { refreshDisplays(box) }
+        guard let shown = card?.cues else { return }
+        retain(box.flash ? shown.filter(box.stillActive) : [],box:box)
+        if showingAll != box.allDisplays { refreshDisplays(box) }
     }
 
     // AppKit lists the primary display first. NSScreen.main follows the
@@ -655,33 +679,52 @@ private final class AlertPresenter {
         }
     }
 
-    func present(_ cue:AlertCue, box:Inbox, onFailure:@escaping () -> Void) {
+    func opened(_ source:Source, box:Inbox) {
+        if let shown = card?.cues { retain(shown.filter { $0.source != source },box:box) }
+        if playing?.source == source { silence() }
+    }
+
+    private func retain(_ remaining:[AlertCue], box:Inbox) {
+        guard remaining != card?.cues else { return }
+        guard !remaining.isEmpty else { dismiss(); return }
+        card?.cues = remaining
+        refreshDisplays(box)
+    }
+
+    func present(_ batch:[AlertCue], box:Inbox, onFailure:@escaping () -> Void) {
+        guard let cue = batch.first else { return }
         let now = Date()
         let urgent = cue.kind == .request
-        // Group bursts but allow a request to interrupt a routine chime.
-        if box.sound && (cue.kind == .test || now.timeIntervalSince(urgent ? lastUrgent : lastTone) >= 1.5) {
-            let test = cue.kind == .test
+        let test = cue.kind == .test
+        let existing = card?.cues.filter { $0.kind != .test && box.stillActive($0) } ?? []
+        if test && !existing.isEmpty { return }
+        let keepRequest = existing.contains { $0.kind == .request }
+        // Play one sound per burst, allowing a request to interrupt a routine cue.
+        if box.sound && (test || ((!keepRequest || urgent) && now.timeIntervalSince(urgent ? lastUrgent : lastTone) >= Self.burst)) {
             let example = test && box.worker ?
                 WorkerLine.allCases.first { box.activePack?.supports($0.category) ?? true } : nil
             let played = speak(example ?? (urgent ? .request : .done),box:box,
                                preview:test,source:test ? nil : cue.source)
             if played {
                 playing = cue
-                lastTone = now
+                if !test { lastTone = now }
                 if urgent { lastUrgent = now }
             }
         }
-        guard box.flash, let icon = box.icons[cue.source] else { return }
-        if current?.kind == .request && !urgent && cue.kind != .test { return }
+        guard box.flash else { return }
+        let merge = keepRequest || now.timeIntervalSince(lastBanner) < Self.burst
+        let rows = AlertCue.grouped(batch,keeping:merge ? existing : [])
+        guard rows != card?.cues || test else { return }
         dismiss()
-        current = cue
+        lastBanner = now
         let id = UUID()
         presentationID = id
-        card = FlashCard(cue:cue,icon:icon,reducedMotion:NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) { [weak self, weak box] in
-            guard let self, self.presentationID == id else { return }
-            self.dismiss()
-            self.silence()
-            if cue.kind != .test { box?.open(cue.source,cue:cue,onFailure:onFailure) }
+        card = FlashCard(cues:rows,icons:box.icons,reducedMotion:NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) { [weak self, weak box] selected in
+            guard let self, let box, self.presentationID == id, let shown = self.card?.cues,
+                  shown.contains(selected) else { return }
+            self.retain(shown.filter { $0 != selected },box:box)
+            if self.playing == selected { self.silence() }
+            if selected.kind != .test { box.open(selected.source,cue:selected,onFailure:onFailure) }
         }
         refreshDisplays(box)
         let timer = Timer(timeInterval:TimeInterval(box.hoverSeconds),repeats:false) { [weak self] _ in self?.dismiss() }
@@ -707,6 +750,8 @@ final class Inbox: ObservableObject {
     }
     private var timed = [DesktopThread:Date]()
     private var recentlyRead = [DesktopThread:Date]()
+    // A follow-up can arrive before the previous unread bit is cleared.
+    private var startedWhileUnread = Set<DesktopThread>()
     private var nextExpiry: Timer?
     private var demoPhase = 0
     private var demoID = UUID()
@@ -857,7 +902,7 @@ final class Inbox: ObservableObject {
     @Published var ringSeconds:Int
     @Published var hoverSeconds = Inbox.preference("hoverSeconds",Inbox.hoverOptions,5)
     var completionLifetime:TimeInterval { flash ? max(Self.lifetime,TimeInterval(hoverSeconds)) : Self.lifetime }
-    var notify: (AlertCue) -> Void = { _ in }
+    var notify: ([AlertCue]) -> Void = { _ in }
     private var receivedInitialState = false
     private var restoring = Set<Source>()
     @Published var compact = defaults.object(forKey: "compact") as? Bool ?? true
@@ -877,7 +922,8 @@ final class Inbox: ObservableObject {
         error = ""
         update()
     }
-    @Published var preferences = false
+    enum SettingsTab:String,CaseIterable { case apps, display, sounds }
+    @Published var tab = SettingsTab.apps
     @Published var showProgress = defaults.object(forKey:"showProgress") as? Bool ?? true
     @Published var matches = [Source:AppMatch]()
     @Published var matching = false
@@ -1010,7 +1056,13 @@ final class Inbox: ObservableObject {
         let current: Set<DesktopThread> = codex.unread.filter { !disabled.contains($0.source) }
         let deadline = now.addingTimeInterval(completionLifetime)
         recentlyRead = recentlyRead.filter { $0.value > now }
-        for thread in pinned.subtracting(current) { recentlyRead[thread] = now.addingTimeInterval(Self.lifetime) }
+        startedWhileUnread.formUnion(codex.started.intersection(pinned))
+        for thread in pinned.subtracting(current) where !startedWhileUnread.contains(thread) {
+            recentlyRead[thread] = now.addingTimeInterval(Self.lifetime)
+        }
+        let newReplies = codex.completed.intersection(startedWhileUnread)
+        startedWhileUnread.formIntersection(current)
+        startedWhileUnread.subtract(newReplies)
         // Only suppress late duplicate events from the previous turn.
         for thread in codex.started {
             recentlyRead[thread] = nil
@@ -1026,7 +1078,8 @@ final class Inbox: ObservableObject {
         let continuing = previousTimers.keys.filter {
             !codex.started.contains($0) && !($0.source == .code && codex.completed.contains($0))
         }
-        let arrivals = current.union(timed.keys).subtracting(previousPins).subtracting(continuing)
+        let previous = previousPins.subtracting(newReplies)
+        let arrivals = current.union(timed.keys).subtracting(previous).subtracting(continuing)
         seenAt = seenAt.filter { current.contains($0.key) || timed[$0.key] != nil }
         for thread in arrivals {
             seenAt[thread] = first ? (codex.activityTimes[thread] ?? now) : now
@@ -1047,13 +1100,18 @@ final class Inbox: ObservableObject {
         if changed || previousRequests != requests || noticesChanged || !news.isEmpty { update() }
         guard sound || flash else { return }
         let fresh = arrivals.filter { !quiet.contains($0.source) && (!first || codex.completed.contains($0)) }
-        let requestSource = Source.apps.first { !first && !quiet.contains($0) && newRequests[$0] != nil }
-        if let source = requestSource {
-            notify(AlertCue(source:source,kind:.request,thread:latest(newIDs,source,requests:true)))
-        } else if let source = Source.apps.first(where:{ s in fresh.contains { $0.source == s && current.contains($0) } }) {
-            notify(AlertCue(source:source,kind:.reply,thread:latest(fresh.intersection(current),source)))
-        } else if let source = news.first ?? Source.apps.first(where:{ s in fresh.contains { $0.source == s } }) {
-            notify(AlertCue(source:source,kind:.done,thread:latest(fresh,source)))
+        var batch = [AlertCue]()
+        for source in Source.apps where !quiet.contains(source) {
+            if !first && newRequests[source] != nil {
+                batch.append(AlertCue(source:source,kind:.request,thread:latest(newIDs,source,requests:true)))
+            } else if let reply = latest(fresh.intersection(current),source) {
+                batch.append(AlertCue(source:source,kind:.reply,thread:reply))
+            } else if news.contains(source) || fresh.contains(where:{ $0.source == source }) {
+                batch.append(AlertCue(source:source,kind:.done,thread:latest(fresh,source)))
+            }
+        }
+        if !batch.isEmpty {
+            notify(AlertCue.grouped(batch))
         } else if sound && !first && !demo && visibleWaiting.isEmpty {
             // Audio only. Never turn a failed task or a start into an unread badge.
             let failed = Set(codex.failedTasks.map(\.display))
@@ -1080,6 +1138,7 @@ final class Inbox: ObservableObject {
         } else {
             disabled.insert(s)
             pinned = pinned.filter { $0.source != s }
+            startedWhileUnread = startedWhileUnread.filter { $0.source != s }
             clear(s)
         }
         demo = false
@@ -1141,7 +1200,7 @@ final class Inbox: ObservableObject {
     }
     func preview() {
         guard !demo, let example = Source.apps.first(where:{ !disabled.contains($0) }) else { return }
-        if sound || flash { notify(AlertCue(source:example,kind:.test)) }
+        if sound || flash { notify([AlertCue(source:example,kind:.test)]) }
         guard waitingTotal == 0 && total == 0 else { return }
         settings = false
         demo = true
@@ -1295,27 +1354,35 @@ struct Panel: View {
         }
         return box.themeNames[key]?[box.language.resolved().rawValue] ?? fallback
     }
-    private var perAppSounds:some View {
-        Menu(tr("sound.apps")) {
-            ForEach(Source.apps,id:\.self) { source in
-                let selected = box.overrideChoice(for:source)
-                let name = selected.map(themeName) ?? tr("sound.follow")
-                Menu(source.app + " · " + name) {
-                    Picker(source.app,selection:Binding(get:{box.overrideChoice(for:source)},set:{box.setOverride($0,for:source)})) {
-                        Text(tr("sound.follow")).tag(nil as Inbox.SoundChoice?)
-                        ForEach(box.choices,id:\.self) { choice in
-                            Text(verbatim:themeName(choice)).tag(Optional(choice))
-                        }
-                    }.pickerStyle(.inline)
-                    Divider()
-                    Button(tr("worker.preview")) {
-                        let pack = box.soundPack(for:box.soundChoice(for:source))
-                        let line = [WorkerLine.done,.request,.start,.failed].first { pack?.supports($0.category) ?? true }
-                        box.voice(line ?? .done,true,source)
-                    }
-                }
+    private func appSoundRow(_ source:Source) -> some View {
+        let name = box.overrideChoice(for:source).map(themeName) ?? tr("sound.follow")
+        return HStack(spacing:7) {
+            if let icon = box.icons[source] {
+                Image(nsImage:icon).resizable().frame(width:20,height:20)
             }
-        }
+            Text(source.app).font(.system(size:12,weight:.medium)).fixedSize()
+            Spacer(minLength:0)
+            Menu {
+                Picker(source.app,selection:Binding(get:{box.overrideChoice(for:source)},set:{box.setOverride($0,for:source)})) {
+                    Text(tr("sound.follow")).tag(nil as Inbox.SoundChoice?)
+                    ForEach(box.choices,id:\.self) { choice in
+                        Text(verbatim:themeName(choice)).tag(Optional(choice))
+                    }
+                }.pickerStyle(.inline)
+            } label: {
+                Text(verbatim:name).font(.system(size:12)).lineLimit(1)
+                    .frame(maxWidth:.infinity,alignment:.trailing)
+            }.menuStyle(.borderlessButton).help(name).accessibilityLabel(source.app + " · " + name)
+            Button {
+                let pack = box.soundPack(for:box.soundChoice(for:source))
+                let line = [WorkerLine.done,.request,.start,.failed].first { pack?.supports($0.category) ?? true }
+                box.voice(line ?? .done,true,source)
+            } label: {
+                Image(systemName:"play.circle").font(.system(size:16)).frame(width:24,height:26)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(teal).help(tr("worker.preview"))
+                .accessibilityLabel(tr("worker.preview") + " " + source.app)
+        }.frame(height:30).disabled(!box.sound)
     }
     private var soundRow:some View {
         let title = themeName(box.soundChoice)
@@ -1328,7 +1395,6 @@ struct Panel: View {
                         }
                     }.pickerStyle(.inline)
                     Divider()
-                    perAppSounds
                     Menu(tr("preset.menu")) {
                         ForEach(VoicePreset.allCases,id:\.self) { preset in
                             Button(tr(preset.titleKey) + "…") { importPack(preset) }
@@ -1407,26 +1473,31 @@ struct Panel: View {
     private var configuration: some View {
         VStack(spacing:7) {
             HStack(spacing:2) {
-                ForEach([false,true],id:\.self) { prefs in
+                ForEach(Inbox.SettingsTab.allCases,id:\.self) { tab in
                     Button {
-                        box.preferences = prefs
+                        box.tab = tab
                         box.error = ""
                     } label: {
-                        Text(prefs ? tr("display") : tr("apps"))
+                        Text(tr(tab.rawValue))
                             .font(.system(size:12,weight:.medium))
-                            .foregroundStyle(box.preferences == prefs ? Color.primary : .secondary)
+                            .foregroundStyle(box.tab == tab ? Color.primary : .secondary)
                             .frame(maxWidth:.infinity).frame(height:24)
-                            .background(RoundedRectangle(cornerRadius:6).fill(box.preferences == prefs ? Color(nsColor:.controlBackgroundColor) : .clear))
+                            .background(RoundedRectangle(cornerRadius:6).fill(box.tab == tab ? Color(nsColor:.controlBackgroundColor) : .clear))
                             .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityAddTraits(box.preferences == prefs ? .isSelected : [])
+                    }.buttonStyle(.plain).accessibilityAddTraits(box.tab == tab ? .isSelected : [])
                 }
             }.padding(3).background(RoundedRectangle(cornerRadius:9).fill(Color.secondary.opacity(0.11)))
-            if box.preferences {
-                VStack(spacing:4) {
+            if box.tab == .sounds {
+                VStack(spacing:3) {
+                    soundRow
+                    Divider().padding(.vertical,2)
+                    ForEach(Source.apps,id:\.self) { source in appSoundRow(source) }
+                }.padding(.horizontal,3)
+            } else if box.tab == .display {
+                VStack(spacing:9) {
                     Toggle(tr("progress"),isOn:Binding(get:{box.showProgress},set:{box.showProgress=$0; defaults.set($0,forKey:"showProgress"); box.update()}))
                     Toggle(tr("names"),isOn:Binding(get:{!box.compact},set:{box.compact = !$0; defaults.set(!$0,forKey:"compact"); box.update()}))
                     Divider()
-                    soundRow
                     flashRow
                     Toggle(tr("login"),isOn:Binding(get:{box.launch},set:box.login))
                 }.padding(.horizontal,3).padding(.vertical,4)
@@ -1545,7 +1616,7 @@ struct Panel: View {
                     box.settings.toggle()
                     box.error = ""
                     if box.settings {
-                        box.preferences = false
+                        box.tab = .apps
                         box.matchApps(manual:false)
                         box.launch = SMAppService.mainApp.status == .enabled
                     }
@@ -1562,14 +1633,14 @@ struct Panel: View {
             Divider()
             HStack(spacing:6) {
                 if !box.error.isEmpty { Text(box.error).foregroundStyle(.orange) }
-                else if box.settings && !box.preferences {
+                else if box.settings && box.tab == .apps {
                     Button { box.matchApps() } label: {
                         Label(box.matching ? tr("matching") : tr("match"),systemImage:"arrow.clockwise")
                     }.buttonStyle(.plain).foregroundStyle(teal).disabled(box.matching || box.disabled.count == Source.apps.count)
                     Spacer()
                     Text(box.disabled.count == Source.apps.count ? tr("paused.all") : (box.didMatch ? tr("matched.count",box.matches.values.filter(\.matched).count,Source.apps.count-box.disabled.count) : tr("local")))
                         .font(.system(size:11)).foregroundStyle(.secondary)
-                } else if box.settings && box.preferences {
+                } else if box.settings && box.tab != .apps {
                     if !standalone && box.disabled.count < Source.apps.count && !box.demo {
                         Button(tr("test")) { box.preview() }.buttonStyle(.plain).foregroundStyle(teal)
                     } else {
@@ -1706,9 +1777,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             guard let self else { return }
             self.presenter.speak(line,box:self.box,preview:preview,source:source)
         }
-        box.notify = { [weak self] cue in
+        box.notify = { [weak self] batch in
             guard let self else { return }
-            self.presenter.present(cue,box:self.box) { [weak self] in self?.showPanel() }
+            self.presenter.present(batch,box:self.box) { [weak self] in self?.showPanel() }
         }
         NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,
                                                object:nil,queue:.main) { [weak self] _ in
@@ -1788,8 +1859,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         box.error = ""
         if let target = box.clickTarget(iconX:iconX,panelRequested:panelRequested) {
-            presenter.dismiss()
-            presenter.silence()
+            presenter.opened(target,box:box)
             box.open(target) { [weak self] in self?.showPanel() }
             return
         }
@@ -1868,7 +1938,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             precondition(restored.soundChoice(for:.cowork) == .synth(.peasant))
             var heard = [Inbox.SoundChoice]()
             restored.voice = { _,_,source in heard.append(restored.soundChoice(for:source!)) }
-            restored.notify = { heard.append(restored.soundChoice(for:$0.source)) }
+            restored.notify = { heard += $0.map { restored.soundChoice(for:$0.source) } }
             restored.receive([],counts:[:],failures:[])
             restored.receive([],counts:[:],failures:[],active:[.cowork:1])
             restored.receive([],counts:[:],failures:[],waiting:[.gravity:1])
@@ -1949,7 +2019,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             events.sound = true
             events.flash = true
             var cues = [AlertCue]()
-            events.notify = { cues.append($0) }
+            events.notify = { cues.append(contentsOf:$0) }
             let old = DesktopThread(host:"local",id:"old")
             let new = DesktopThread(host:"local",id:"new")
             let busy: [Source:Int] = [.codex:1,.code:1]
@@ -1963,18 +2033,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             precondition(cues == [AlertCue(source:.codex,kind:.reply,thread:new)])
             events.receive([.code],counts:[:],failures:[],waiting:[.gravity:1],codex:incoming)
             events.receive([],counts:[:],failures:[],waiting:[.gravity:1],codex:incoming)
-            precondition(cues.count == 2 && cues.last == AlertCue(source:.gravity,kind:.request))
+            precondition(cues.count == 3 && cues[1] == AlertCue(source:.gravity,kind:.request) && cues[2] == AlertCue(source:.code,kind:.done))
             events.receive([],counts:[:],failures:[],active:busy)
             let thread = DesktopThread(host:"local",id:"timed")
             events.receive([],counts:[:],failures:[],codex:CodexNotices(completed:[thread]))
             events.receive([],counts:[:],failures:[],codex:CodexNotices(unread:[thread]))
-            precondition(cues.count == 3 && cues.last == AlertCue(source:.codex,kind:.done,thread:thread))
+            precondition(cues.count == 4 && cues.last == AlertCue(source:.codex,kind:.done,thread:thread))
             events.sound = false
             events.receive([.cowork],counts:[:],failures:[])
             precondition(cues.last == AlertCue(source:.code,kind:.done))
             events.flash = false
             events.receive([],counts:[:],failures:[],waiting:[.codex:1])
-            precondition(cues.count == 4 && events.clickTarget() == .codex)
+            precondition(cues.count == 5 && events.clickTarget() == .codex)
             events.sound = true
             events.preview()
             precondition(cues.last?.kind == .test && !events.demo && events.clickTarget() == .codex)
@@ -2000,7 +2070,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             clicks.flash = true
             clicks.hoverSeconds = 30
             var cues = [AlertCue]()
-            clicks.notify = { cues.append($0) }
+            clicks.notify = { cues.append(contentsOf:$0) }
             let now = Date()
             func show(_ data:CodexNotices, _ elapsed:Double) {
                 clicks.receive([],counts:[:],failures:[],waiting:data.requests.isEmpty ? [:] : [.codex:data.requests.count],codex:data,now:now.addingTimeInterval(elapsed))
@@ -2053,7 +2123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             var spoken = [WorkerLine]()
             var cues = [AlertCue.Kind]()
             events.voice = { line,_,_ in spoken.append(line) }
-            events.notify = { cues.append($0.kind) }
+            events.notify = { cues.append(contentsOf:$0.map(\.kind)) }
             func tick(_ tasks:Int, failed:Bool = false, waiting:Bool = false) {
                 events.receive([],counts:[:],failures:[.code],active:tasks > 0 ? [.codex:tasks] : [:],
                                waiting:waiting ? [.codex:1] : [:],codex:CodexNotices(failedTasks:failed ? [.codex] : []))
@@ -2206,6 +2276,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 print("PASS local presets, cross-category mapping, attribution, restart, mismatch and missing clip")
             }
         }
+        do {
+            let inbox = Inbox(audioPreferences:prefs)
+            inbox.disabled = []
+            inbox.sound = false
+            inbox.flash = true
+            inbox.hoverSeconds = 30
+            inbox.showProgress = true
+            var batches = [[AlertCue]]()
+            inbox.notify = { batches.append($0) }
+            let chat = DesktopThread(host:"claude-chat",id:"chat")
+            let another = DesktopThread(host:"claude-chat",id:"other")
+            let local = DesktopThread(host:"local",id:"local")
+            let now = Date()
+            func push(_ elapsed:Double,_ data:CodexNotices, active:[Source:Int] = [:]) {
+                inbox.receive([],counts:[:],failures:[],active:active,codex:data,now:now.addingTimeInterval(elapsed))
+            }
+            push(0,CodexNotices(unread:[chat,another]))
+            push(1,CodexNotices())
+            push(2,CodexNotices(started:[chat]),active:[.code:1])
+            push(4,CodexNotices(completed:[chat,another]))
+            precondition(batches == [[AlertCue(source:.code,kind:.done,thread:chat)]])
+            precondition(inbox.total == 1 && inbox.sessionTarget(.code) == chat)
+            push(5,CodexNotices(started:[chat]),active:[.code:1])
+            precondition(inbox.statusLine.spinning && inbox.total == 0)
+            push(6,CodexNotices(unread:[chat,local]),active:[.gravity:3])
+            precondition(batches.count == 2 && batches[1].map(\.thread) == [local,chat])
+            precondition(inbox.statusLine.entries.filter(\.active).map(\.source) == [.gravity])
+            precondition(inbox.clickTarget(iconX:7) == .codex && inbox.clickTarget(iconX:34) == .code)
+            push(7,CodexNotices(unread:[chat,local],completed:[local,chat]))
+            precondition(batches.count == 2 && inbox.total == 2)
+            push(8,CodexNotices(unread:[local],completed:[chat],started:[chat]))
+            precondition(batches.count == 3 && batches[2].first?.thread == chat)
+            precondition(inbox.pinned == [local])
+            print("PASS quick Claude follow-up, delayed duplicate in another chat, combined replies and independent spinner")
+            let urgent = AlertCue(source:.gravity,kind:.request)
+            let rows = AlertCue.grouped([urgent,batches[2][0]],keeping:batches[1])
+            precondition(rows.map(\.source) == [.gravity,.codex,.code] && rows.last?.kind == .reply)
+            let card = FlashCard(cues:batches[1],icons:inbox.icons,reducedMotion:true,open:{ _ in })
+            let renderer = ImageRenderer(content:card)
+            renderer.scale = 2
+            let image = NSBitmapImageRep(cgImage:renderer.cgImage!)
+            try! image.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"work/combined.png"))
+            print("PASS one row per app, approvals first, combined banner rendering")
+        }
         let matchTest = Inbox()
         matchTest.disabled = []
         var rescans = 0
@@ -2215,16 +2329,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         while matchTest.matching && Date() < timeout { RunLoop.current.run(until:Date().addingTimeInterval(0.05)) }
         precondition(matchTest.didMatch && rescans == 1 && matchTest.matches.count == 3)
         print("PASS missing installation, fresh profile, manual match callback")
-        for mode in ["empty","unread","busy","settings","preferences"] {
+        for mode in ["empty","unread","busy","settings","preferences","sounds"] {
             if mode == "unread" { box.receive([],counts:box.counts,failures:[],codex:CodexNotices(unread:[DesktopThread(host:"claude-chat",id:"demo"),DesktopThread(host:"antigravity",id:"demo")])) }
             if mode == "busy" { box.receive([.codex,.codex,.gravity],counts:box.counts,failures:[]) }
-            box.settings = mode == "settings" || mode == "preferences"
-            box.preferences = mode == "preferences"
+            box.settings = ["settings","preferences","sounds"].contains(mode)
+            box.tab = mode == "sounds" ? .sounds : mode == "preferences" ? .display : .apps
+            if mode == "sounds" {
+                box.setOverride(.synth(.peon),for:.codex)
+                box.setOverride(.synth(.peasant),for:.code)
+                box.setOverride(.synth(.brewmaster),for:.gravity)
+            }
             let originalPins = box.pinned
-            box.sound = box.preferences
-            box.worker = box.preferences
+            box.sound = box.tab == .sounds
+            box.worker = box.tab == .sounds
             box.ringSeconds = 5
-            box.hoverSeconds = box.preferences ? 30 : 5
+            box.hoverSeconds = box.tab == .display ? 30 : 5
             for language in [AppLanguage.english,.chinese] {
                 box.selectLanguage(language)
                 let test = StatusLine([.code:1],waiting:[.codex:2],pins:[.code:1])
@@ -2291,19 +2410,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         print("PASS independent expiry and concurrent running sessions")
         let sample = StatusLine([.codex:1,.code:1], active:[.codex:1,.gravity:1])
         let priority = StatusLine([.codex:1],active:[.codex:2,.gravity:1])
-        precondition(!priority.spinning && priority.text == "Codex" && priority.entries.count == 1)
-        precondition(priority.details.contains("已完成") && !priority.details.contains("处理中"))
-        precondition(!sample.spinning && sample.text == "Codex · Claude")
+        precondition(priority.entries.map(\.source) == [.codex,.gravity] && priority.entries.filter(\.active).map(\.source) == [.gravity])
+        precondition(priority.details.contains("已完成") && priority.details.contains("处理中"))
+        precondition(sample.entries.filter(\.active).map(\.source) == [.gravity] && sample.entries.count == 3)
         box.receive([.code],counts:box.counts,failures:[],active:[.codex:2])
         box.receive([],counts:box.counts,failures:[],active:[.gravity:1])
-        precondition(!box.statusLine.spinning && box.statusLine.text == "Claude")
+        precondition(box.statusLine.spinning && box.statusLine.entries.map(\.source) == [.code,.gravity])
         box.clear()
         precondition(box.statusLine.spinning && box.statusLine.entries.first?.source == .gravity)
         box.receive([.codex],counts:box.counts,failures:[],active:[.codex:2])
         box.receive([],counts:box.counts,failures:[],active:[:])
         box.expire(at:Date().addingTimeInterval(9))
         precondition(box.statusLine.entries.isEmpty)
-        print("PASS messages preempt spinners globally, restore current active set or idle")
+        print("PASS each app retains its own spinner while other apps complete")
         let single = StatusLine([:],active:[.codex:1])
         for jobs in [2,3,12,103] {
             let concurrent = StatusLine([:],active:[.codex:jobs])
@@ -2321,11 +2440,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         print("PASS identical spinner image and labels with one or many jobs")
         let motion = StatusLine([:],active:[.codex:2,.gravity:1])
         box.receive([.code,.codex],counts:box.counts,failures:[],active:[.codex:2,.gravity:1],waiting:[.codex:1])
-        precondition(!box.statusLine.spinning && box.statusLine.text == "Codex 待回复 · Claude")
+        precondition(box.statusLine.entries.filter(\.active).map(\.source) == [.gravity] && box.statusLine.entries.count == 3)
         precondition(box.ordered.first == .codex)
         box.expire(at:Date().addingTimeInterval(10))
         box.clear()
-        precondition(box.statusLine.compactTitle == "待回复" && !box.statusLine.spinning)
+        precondition(box.statusLine.compactTitle == "待回复" && box.statusLine.spinning)
         box.receive([],counts:box.counts,failures:[],active:[.codex:2],waiting:[.codex:2])
         precondition(box.statusLine.compactTitle == "待回复 ×2")
         box.disabled = [.codex]
@@ -2465,7 +2584,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             mixed.receive([.cowork],counts:[:],failures:[],codex:CodexNotices(unread:[chat,ag]))
             let startTime = Date()
             RunLoop.main.run(until:startTime.addingTimeInterval(7))
-            precondition(box.total == 1 && !box.statusLine.spinning && box.statusLine.text == "Codex")
+            precondition(box.total == 1 && box.statusLine.entries.filter(\.active).map(\.source) == [.code])
             RunLoop.main.run(until:startTime.addingTimeInterval(8.5))
             precondition(box.total == 0 && box.statusLine.spinning)
             precondition(box.statusLine.entries.map(\.source) == [.codex,.code] && box.statusLine.entries.allSatisfy { $0.active })
