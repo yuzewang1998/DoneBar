@@ -4,7 +4,7 @@
 
 一个 macOS 菜单栏小工具。不开系统通知，也能随时看到 Codex、Claude 和 Antigravity 的任务状态。
 
-**[下载 DMG](https://github.com/yuzewang1998/DoneBar/releases/download/v1.26/DoneBar-1.26-arm64.dmg)** · Apple Silicon · macOS 14 及以上 · [版本说明](https://github.com/yuzewang1998/DoneBar/releases/tag/v1.26)
+**[下载 DMG](https://github.com/yuzewang1998/DoneBar/releases/download/v1.27/DoneBar-1.27-arm64.dmg)** · Apple Silicon · macOS 14 及以上 · [版本说明](https://github.com/yuzewang1998/DoneBar/releases/tag/v1.27)
 
 <p align="center">
   <img src="docs/images/demo-zh.gif" width="708" alt="从任务处理中、Codex 等待回复、Claude Code 完成，到两个应用都有未读消息。查看 Antigravity 的回复后，Claude 的蓝点仍在。">
@@ -14,12 +14,15 @@
 
 ## 菜单栏图标
 
-- **转圈**　应用正在处理任务。同一应用同时跑几个任务，也只显示一个转圈。
+- **小机器人**　当前没有显示任务或提醒。点击可打开面板。
+- **转圈**　应用正在处理任务。每个应用只显示一个转圈。「设置 → 显示 → 运行任务数」可选不显示、按应用、仅总数或两者都显示。数字从 2 开始显示，排除等待输入或授权的任务。提醒优先显示，该应用其他运行中的会话仍计入总数。
 - **橙色问号**　本机 Codex 在等你回复，或独立版 Antigravity 在等你授权。
 - **绿色对勾**　任务刚刚完成，8 秒后自动收起。悬浮提醒超过 8 秒时，对勾跟随悬浮时长。
 - **蓝点**　有新回复。打开对应会话后，DoneBar 检测到已读才会收起蓝点。
 
 <p align="center">
+  <img src="docs/images/menu-marks.png" width="226" alt="浅色和深色菜单栏中的空闲小机器人和完成角标。">
+  <br>
   <img src="docs/images/menu.png" width="254" alt="Claude 和 Antigravity 各有一个蓝点，读完 Antigravity 的消息后只剩 Claude 的蓝点。">
 </p>
 

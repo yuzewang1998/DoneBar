@@ -8,8 +8,8 @@
 <key>CFBundleExecutable</key><string>DoneBar</string>
 <key>CFBundleIconFile</key><string>DoneBar</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.26</string>
-<key>CFBundleVersion</key><string>30</string>
+<key>CFBundleShortVersionString</key><string>1.27</string>
+<key>CFBundleVersion</key><string>34</string>
 <key>LSUIElement</key><true/>
 <key>LSMultipleInstancesProhibited</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>

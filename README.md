@@ -4,7 +4,7 @@
 
 A small macOS menu bar app for Codex, Claude, and Antigravity. See which app is busy, has a new reply, or needs your input, even with notifications off.
 
-**[Download the DMG](https://github.com/yuzewang1998/DoneBar/releases/download/v1.26/DoneBar-1.26-arm64.dmg)** · Apple Silicon · macOS 14+ · [Release notes](https://github.com/yuzewang1998/DoneBar/releases/tag/v1.26)
+**[Download the DMG](https://github.com/yuzewang1998/DoneBar/releases/download/v1.27/DoneBar-1.27-arm64.dmg)** · Apple Silicon · macOS 14+ · [Release notes](https://github.com/yuzewang1998/DoneBar/releases/tag/v1.27)
 
 <p align="center">
   <img src="docs/images/demo-en.gif" width="708" alt="DoneBar shows work in progress, a Codex question, a completed Claude Code task, then two unread replies. Reading the Antigravity reply leaves Claude’s dot in place.">
@@ -14,12 +14,15 @@ A small macOS menu bar app for Codex, Claude, and Antigravity. See which app is 
 
 ## In the menu bar
 
-- **Spinner** — One per busy app, even when several tasks are running.
+- **Robot** — No tasks or alerts are showing. Click to open the panel.
+- **Spinner** — One per busy app. Under **Settings → Display → Running tasks**, choose per-app counts, a total, both or neither. Counts appear from two tasks. Tasks waiting for input or approval are excluded. An alert can hide an app’s spinner while its other running tasks still contribute to the total.
 - **Orange question mark** — Codex needs a reply or Antigravity has a pending approval.
 - **Green check** — A task just finished. The check clears after eight seconds or when the longer corner alert expires.
 - **Blue dot** — You have an unread reply. The dot stays until DoneBar detects that you’ve read it.
 
 <p align="center">
+  <img src="docs/images/menu-marks.png" width="226" alt="Idle robot and completion badges on light and dark menu bars.">
+  <br>
   <img src="docs/images/menu.png" width="254" alt="Claude and Antigravity each have a blue dot. After reading Antigravity, only Claude’s dot remains.">
 </p>
 

@@ -255,7 +255,8 @@ import SQLite3
         precondition(scanner.notices([]).codex.requests == [DesktopThread(host:"antigravity",id:"alpha")])
         let restarted = Scanner(home:home)
         _ = restarted.scan([.gravity])
-        precondition(restarted.waiting == [.gravity:1])
+        precondition(restarted.waiting == [.gravity:1] && restarted.running[.gravity] == nil)
+        precondition(scanner.running[.gravity] == nil)
         now.addTimeInterval(4000)
         _ = scanner.scan([.gravity])
         precondition(scanner.waiting == [.gravity:1])
@@ -447,6 +448,26 @@ import SQLite3
         try append(audit,#"{"type":"result","subtype":"success","uuid":"new"}"#)
         precondition(privateScan.scan().map(\.source) == [.cowork])
         print("PASS pause all Claude streams, independent Codex alerts, resume current tasks without replay")
+        do {
+            let isolated = Scanner(home:base.appendingPathComponent("counts"),clock:{ Date() })
+            let hook = isolated.root(.code).appendingPathComponent("main.log")
+            let audit = isolated.root(.cowork).appendingPathComponent("account/org/local_123/audit.jsonl")
+            let log = isolated.root(.codex).appendingPathComponent("2026/12/15/rollout-first.jsonl")
+            let duplicate = log.deletingLastPathComponent().appendingPathComponent("rollout-copy.jsonl")
+            let sameID = UUID().uuidString.lowercased()
+            let meta = header.replacingOccurrences(of:"\"originator\"",with:"\"id\":\"\(sameID)\",\"originator\"")
+            _ = isolated.scan()
+            try append(hook,"2026-12-12 12:32:00 [info] Mapping internal session local_123 to CLI session example")
+            try append(audit,#"{"type":"user"}"#)
+            for file in [log,duplicate] { try append(file,meta); try append(file,begin) }
+            _ = isolated.scan()
+            precondition(Source.grouped(isolated.running) == [.code:1,.codex:1])
+            try append(hook,"2026-12-12 12:32:02 [info] Mapping internal session local_777 to CLI session other")
+            try append(log,ask)
+            _ = isolated.scan()
+            precondition(Source.grouped(isolated.running) == [.code:2] && isolated.waiting == [.codex:1])
+            print("PASS one count per local Codex conversation or shared Claude session, excluding pending input")
+        }
         for path in [cx,child,other] { try append(path,ask); try append(path,ack) }
         check([],"requests and acknowledgements are not completions")
         precondition(scanner.waiting == [.codex:2])
@@ -456,9 +477,10 @@ import SQLite3
         precondition(scanner.waiting == [.codex:2])
         let resumed = Scanner(home:base)
         precondition(resumed.scan().isEmpty && resumed.waiting == [.codex:2])
+        precondition(resumed.running[.codex] == nil && scanner.running[.codex] == nil)
         try append(cx,try answer(1))
         check([],"answer clears only matching session")
-        precondition(scanner.waiting == [.codex:1] && scanner.running[.codex] == 2)
+        precondition(scanner.waiting == [.codex:1] && scanner.running[.codex] == 1)
         try append(cx,ask)
         try append(cx,ack.replacingOccurrences(of:"true",with:"false"))
         check([],"rejected question")
@@ -471,7 +493,7 @@ import SQLite3
         try append(cowork,#"{"type":"result","subtype":"error","is_error":true}"#)
         check([.codex],"overlap, cancellation and tool use")
         precondition(scanner.waiting == [.codex:1])
-        precondition(scanner.running == [.codex:1,.gravity:1])
+        precondition(scanner.running == [.gravity:1])
         try append(other,abort)
         try append(ag,reply.replacingOccurrences(of:":2",with:":9"))
         check([.gravity],"interruption without false completion")
@@ -602,6 +624,46 @@ import SQLite3
         precondition(restoredDesk.notices([]).codex.unread.isEmpty)
         try fm.removeItem(at:log)
         print("PASS SSH restart ignores old and unrelated progress, restores active turn, then shows unread")
+        do {
+            // Three long-running turns, one read, one interrupted, one never started.
+            let ids = (0..<6).map { _ in UUID().uuidString.lowercased() }
+            let sent = replayTime.addingTimeInterval(-6*3600)
+            let times = Dictionary(uniqueKeysWithValues:ids.map {
+                ("[\"\(host)\",\"\($0)\"]",Int64(sent.timeIntervalSince1970*1000))
+            })
+            let blob = try JSONSerialization.data(withJSONObject:times)
+            exec("INSERT OR REPLACE INTO settings VALUES('electron-owner-atom:demo','thread-user-activity-times-v1','\(String(decoding:blob,as:UTF8.self))')")
+            func routed(_ time:Date,_ id:String,_ method:String) -> String {
+                iso.string(from:time) + " info [AppServerConnection] response_routed conversationId=\(id) errorCode=null method=\(method) requestId=test"
+            }
+            for i in 0..<5 {
+                try append(log,routed(sent,ids[i],i == 1 ? "turn/steer" : "turn/start"))
+                try append(log,progress(-2500,ids[i]))
+            }
+            try append(log,routed(replayTime.addingTimeInterval(-2400),ids[3],"thread/readState/update"))
+            try append(log,routed(replayTime.addingTimeInterval(-2400),ids[4],"turn/interrupt"))
+            try append(log,progress(-200,ids[5]))
+            let long = Scanner(home:desktopHome,clock:{replayTime})
+            _ = long.pollDesktop(force:true)
+            precondition(long.scan().isEmpty && long.running == [.codex:3])
+            replayTime.addTimeInterval(3600)
+            try append(log,progress(-1,ids[0]))
+            try append(log,routed(replayTime.addingTimeInterval(-1),ids[1],"turn/interrupt"))
+            try fm.setAttributes([.modificationDate:replayTime],ofItemAtPath:log.path)
+            _ = long.pollDesktop()
+            precondition(long.scan().isEmpty && long.running == [.codex:2])
+            replayTime.addTimeInterval(5000)
+            _ = long.pollDesktop()
+            precondition(long.running == [.codex:1])
+            let unreadState = try JSONSerialization.data(withJSONObject:["unreadByIdentity":["account":[host+":home":[ids[0]]]]])
+            exec("INSERT OR REPLACE INTO settings VALUES('global','electron-thread-read-state-v1','\(String(decoding:unreadState,as:UTF8.self))')")
+            let ended = long.pollDesktop(force:true)!
+            precondition(ended.hits.count == 1 && long.running.isEmpty)
+            precondition(long.notices(ended.hits).codex.completed == [DesktopThread(host:host,id:ids[0])])
+            try fm.removeItem(at:log)
+            record(stamp,false)
+            print("PASS SSH long turns across restart, read, interrupt, renewal, expiry and completion")
+        }
         if CommandLine.arguments.contains("--latency") {
             let timing = Scanner(home:desktopHome)
             let startedAt = Date()
@@ -629,7 +691,12 @@ import SQLite3
             let now = Date()
             var sawQuestion = false
             let watch = Watcher(scanner:timing) { feed,_,_,active,waiting,_ in
-                precondition(feed.isEmpty && active[.codex] == 1)
+                precondition(feed.isEmpty)
+                if waiting[.codex] == 1 {
+                    precondition(active[.codex] == nil)
+                } else {
+                    precondition(waiting.isEmpty && active[.codex] == 1)
+                }
                 let elapsed = Date().timeIntervalSince(now)
                 if waiting[.codex] == 1 && !sawQuestion {
                     print("Question latency (s)",elapsed-1.4)

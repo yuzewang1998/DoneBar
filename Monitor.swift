@@ -130,9 +130,6 @@ private struct Activity {
         let n = sessions[.codex]?.values.filter { !$0.questions.isEmpty }.count ?? 0
         return n > 0 ? [.codex:n] : [:]
     }
-    var counts: [Source:Int] {
-        sessions.compactMapValues { $0.isEmpty ? nil : $0.count }
-    }
     mutating func expire(at now: Date) {
         for source in Source.allCases {
             // A laptop can wake with a question still on screen. Silence while
@@ -394,12 +391,28 @@ struct DesktopState {
     }
 }
 
+// Merge events by timestamp, independent of log rotation and enumeration order.
+struct RemoteSignal {
+    var start:Date?
+    var time = Date.distantPast
+    var stopped = false
+}
+
 struct DesktopTracker {
     private(set) var previous: DesktopState?
     private(set) var visibleUnread = Set<DesktopThread>()
     private(set) var pending = [DesktopThread:Int64]()
     private(set) var unconfirmed = [DesktopThread:Int64]()
     private(set) var newLocalTurn = false
+    private var expires = [DesktopThread:Date]()
+    private var lastSignal = [DesktopThread:Date]()
+    static let longSilence:TimeInterval = 3 * 3600
+    private mutating func stop(_ thread:DesktopThread,at time:Date) {
+        pending[thread] = nil
+        unconfirmed[thread] = nil
+        expires[thread] = nil
+        lastSignal[thread] = time
+    }
     mutating func accept(_ state:DesktopState, now:Date) -> [Hit] {
         defer { previous = state }
         newLocalTurn = false
@@ -415,33 +428,66 @@ struct DesktopTracker {
             return []
         }
         unconfirmed = unconfirmed.filter { state.activity[$0.key] == $0.value }
+        for thread in previous.unread.subtracting(state.unread) where thread.remote {
+            lastSignal[thread] = now
+        }
+        for thread in pending.keys where state.activity[thread] == nil { stop(thread,at:now) }
+        lastSignal = lastSignal.filter { state.activity[$0.key] != nil }
         var hits = [Hit]()
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         for (thread,stamp) in state.activity {
             guard stamp > previous.activity[thread,default:0],
                   abs(Double(nowMs)-Double(stamp)) < 120_000 else {continue}
-            if thread.remote { pending[thread] = stamp }
+            if thread.remote {
+                pending[thread] = stamp
+                expires[thread] = now.addingTimeInterval(1800)
+                lastSignal[thread] = Date(timeIntervalSince1970:Double(stamp)/1000)
+            }
             else { newLocalTurn = true }
         }
         for (thread,stamp) in pending.merging(unconfirmed,uniquingKeysWith:max) {
             if state.unread.contains(thread) && !previous.unread.contains(thread) {
                 hits.append(Hit(source:.codex,key:"remote/\(thread.identity)/\(stamp)",session:thread.identity))
                 visibleUnread.insert(thread)
-                pending[thread] = nil
-                unconfirmed[thread] = nil
+                stop(thread,at:now)
             }
         }
         return hits
     }
     mutating func prune(_ now:Date) {
-        pending = pending.filter { now.timeIntervalSince1970 - Double($0.value)/1000 < 1800 }
+        for (thread,deadline) in expires where deadline <= now { stop(thread,at:deadline) }
         unconfirmed = unconfirmed.filter { now.timeIntervalSince1970 - Double($0.value)/1000 < 1800 }
     }
-    mutating func confirmProgress(_ id:String) {
-        guard let thread = unconfirmed.keys.first(where: { $0.id == id }) else { return }
-        pending[thread] = unconfirmed.removeValue(forKey:thread)
+
+    // A send alone cannot restore a spinner. On restart require a matching
+    // start/steer and subsequent work. During monitoring, new progress suffices.
+    mutating func observe(_ signal:RemoteSignal, for thread:DesktopThread, since launch:Date, now:Date) {
+        guard let stamp = previous?.activity[thread], !visibleUnread.contains(thread),
+              signal.time > lastSignal[thread,default:.distantPast] else { return }
+        let sent = Date(timeIntervalSince1970:Double(stamp)/1000)
+        guard signal.time >= sent else { return }
+        if signal.stopped {
+            stop(thread,at:signal.time)
+            return
+        }
+        let sustained = signal.time.timeIntervalSince(sent) >= 300
+        if signal.time < launch {
+            guard let start = signal.start, start >= sent.addingTimeInterval(-10),
+                  start <= signal.time, sustained || now.timeIntervalSince(signal.time) < 120 else { return }
+        }
+        let deadline = signal.time.addingTimeInterval(sustained ? Self.longSilence : 1800)
+        guard deadline > now else { return }
+        lastSignal[thread] = signal.time
+        expires[thread] = deadline
+        pending[thread] = stamp
+        unconfirmed[thread] = nil
     }
-    mutating func clear() { pending.removeAll(); unconfirmed.removeAll() }
+    mutating func clear() {
+        pending.removeAll()
+        unconfirmed.removeAll()
+        expires.removeAll()
+        lastSignal.removeAll()
+    }
 }
 
 struct CodexNotices {
@@ -1090,10 +1136,21 @@ final class Scanner {
         return (feed,codex)
     }
     var running: [Source:Int] {
-        var counts = activity.counts
-        if chat.running > 0 { counts[.code,default:0] += chat.running }
-        if !desktop.pending.isEmpty { counts[.codex,default:0] += desktop.pending.count }
-        return counts
+        // Count conversations doing work. A prompt may coexist with other
+        // busy conversations, or arrive without a matching activity record.
+        let sessions = activity.sessions
+        let local = sessions[.codex] ?? [:]
+        let waiting = Set(local.compactMap { key, task in
+            task.questions.isEmpty ? nil : (threads[key] ?? key)
+        })
+        let localCount = Set(local.keys.map { threads[$0] ?? $0 }).subtracting(waiting).count
+        // Cowork can be reported by both its audit log and the Code hook.
+        let cowork = sessions[.cowork] ?? [:]
+        let code = (sessions[.code] ?? [:]).keys.filter { cowork[$0] == nil }.count
+        let gravity = (sessions[.gravity] ?? [:]).keys.filter { !approvals.waiting.contains($0) }.count
+        let counts:[Source:Int] = [.codex:localCount + desktop.pending.count,
+                                   .code:code + chat.running, .cowork:cowork.count, .gravity:gravity]
+        return counts.filter { $0.value > 0 }
     }
     private var globalFile: URL { codexDirectory.appendingPathComponent(".codex-global-state.sqlite") }
     func pollDesktop(force:Bool = false) -> (hits:[Hit],local:Bool)? {
@@ -1112,14 +1169,20 @@ final class Scanner {
     }
     private var threads: [String:String] = [:]
     private var lastCheck = Date.distantPast
+    private var progressBaseline:Date?
     private var lastProgressCheck = Date.distantPast
     private var logVersions = [URL:Date]()
-    // Only recover SSH turns that produced a new progress event after launch.
-    // Inspect the event name and trailing ID without retaining any message text.
+    // A bounded history scan restores long SSH turns, then only changed tails
+    // are inspected. Keep timestamps and known thread IDs, never message text.
     private func recoverRemoteProgress(_ now:Date) {
-        guard let started, !desktop.unconfirmed.isEmpty,
-              now.timeIntervalSince(lastProgressCheck) >= 1 else { return }
+        guard let state = desktop.previous, now.timeIntervalSince(lastProgressCheck) >= 1 else { return }
+        let initial = progressBaseline == nil
+        let baseline = progressBaseline ?? now
+        progressBaseline = baseline
         lastProgressCheck = now
+        let remote = state.activity.keys.filter { $0.remote && !state.unread.contains($0) }
+        guard !remote.isEmpty else { return }
+        let byID = Dictionary(grouping:remote,by: \.id)
         let base = home.appendingPathComponent("Library/Logs/com.openai.codex")
         let date = DateFormatter()
         date.locale = Locale(identifier:"en_US_POSIX")
@@ -1127,29 +1190,58 @@ final class Scanner {
         let stamp = ISO8601DateFormatter()
         stamp.formatOptions = [.withInternetDateTime,.withFractionalSeconds]
         let marker = Data(" info [host-app-server-manager] Reasoning summary item completed ".utf8)
+        let routed = Data(" info [AppServerConnection] response_routed ".utf8)
         let key = Data(" threadId=".utf8)
-        let days = Set([date.string(from:now),date.string(from:started)])
+        let conversation = Data(" conversationId=".utf8)
+        let success = Data(" errorCode=null ".utf8)
+        let starts = ["turn/start","turn/steer"].map { Data(" method=\($0) ".utf8) }
+        let stops = ["turn/interrupt","thread/readState/update"].map { Data(" method=\($0) ".utf8) }
+        let cutoff = initial ? now.addingTimeInterval(-86400) : baseline
+        let days = Set([date.string(from:now),date.string(from:now.addingTimeInterval(-86400))])
+        var signals = [DesktopThread:RemoteSignal]()
+        var budget = initial ? 16 * 1024 * 1024 : 1024 * 1024
+        var files = [(URL,Date)]()
         for day in days {
             for file in children(base.appendingPathComponent(day)) where file.lastPathComponent.hasPrefix("codex-desktop-") && file.pathExtension == "log" {
                 guard let modified = try? file.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate,
-                      modified >= started, logVersions[file] != modified,
-                      let handle = try? FileHandle(forReadingFrom:file) else { continue }
-                defer { try? handle.close() }
-                do {
-                    let end = try handle.seekToEnd()
-                    let limit: UInt64 = 128 * 1024
-                    try handle.seek(toOffset:end > limit ? end-limit : 0)
-                    let data = try handle.read(upToCount:Int(limit)) ?? Data()
-                    logVersions[file] = modified
-                    for line in data.split(separator:10) {
-                        guard line.dropFirst(24).starts(with:marker),
-                              let when = stamp.date(from:String(decoding:line.prefix(24),as:UTF8.self)),
-                              when >= started, when <= now, let field = line.range(of:key,options:.backwards) else { continue }
-                        let id = String(decoding:line[field.upperBound...].prefix(36),as:UTF8.self)
-                        desktop.confirmProgress(id)
-                    }
-                } catch { continue }
+                      modified >= cutoff, logVersions[file] != modified else { continue }
+                files.append((file,modified))
             }
+        }
+        for (file,modified) in files.sorted(by:{ $0.1 > $1.1 }) {
+            guard budget > 0, let handle = try? FileHandle(forReadingFrom:file) else { continue }
+            defer { try? handle.close() }
+            do {
+                let end = try handle.seekToEnd()
+                let limit = min(budget,initial ? 8 * 1024 * 1024 : 128 * 1024)
+                try handle.seek(toOffset:end > limit ? end-UInt64(limit) : 0)
+                let data = try handle.read(upToCount:limit) ?? Data()
+                budget -= data.count
+                logVersions[file] = modified
+                for line in data.split(separator:10) {
+                    let event = line.dropFirst(24)
+                    let progress = event.starts(with:marker)
+                    guard progress || (event.starts(with:routed) && line.range(of:success) != nil),
+                          let field = line.range(of:progress ? key : conversation,options:.backwards) else { continue }
+                    let id = String(decoding:line[field.upperBound...].prefix(36),as:UTF8.self)
+                    guard let candidates = byID[id], candidates.count == 1, let thread = candidates.first,
+                          let when = stamp.date(from:String(decoding:line.prefix(24),as:UTF8.self)),
+                          when >= cutoff, when <= now else { continue }
+                    if !progress && starts.contains(where:{ line.range(of:$0) != nil }) {
+                        signals[thread,default:RemoteSignal()].start = max(signals[thread]?.start ?? .distantPast,when)
+                    } else if progress || stops.contains(where:{ line.range(of:$0) != nil }) {
+                        var signal = signals[thread] ?? RemoteSignal()
+                        if when > signal.time || (when == signal.time && !progress) {
+                            signal.time = when
+                            signal.stopped = !progress
+                            signals[thread] = signal
+                        }
+                    }
+                }
+            } catch { continue }
+        }
+        for (thread,signal) in signals {
+            desktop.observe(signal,for:thread,since:baseline,now:now)
         }
     }
     private let clock: () -> Date
@@ -1240,6 +1332,8 @@ final class Scanner {
             threads.removeAll()
             freshStarts.removeAll()
             logVersions.removeAll()
+            progressBaseline = nil
+            lastProgressCheck = .distantPast
         }
         if newlyPaused.contains(.code) {
             chat = ClaudeChat(home:home)
@@ -1252,7 +1346,10 @@ final class Scanner {
     func clearActivity(_ sources:[Source]) {
         activity.failedTasks.subtract(sources)
         for s in sources { activity.sessions[s] = nil }
-        if sources.contains(.codex) { desktop.clear() }
+        if sources.contains(.codex) {
+            desktop.clear()
+            progressBaseline = clock()
+        }
         if sources.contains(.code) { chat.clear() }
         if sources.contains(.gravity) { approvals.clear() }
     }

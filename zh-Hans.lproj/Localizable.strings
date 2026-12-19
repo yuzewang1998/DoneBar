@@ -124,3 +124,11 @@
 "sounds" = "声音";
 "sound.follow" = "跟随全局";
 "peon.preview" = "试听语音";
+"runningCounts" = "运行任务数";
+"runningCounts.off" = "不显示";
+"runningCounts.perApp" = "按应用";
+"runningCounts.total" = "仅总数";
+"runningCounts.both" = "两者都显示";
+"runningCounts.sum" = "共 %ld";
+"runningCounts.busy" = "运行中 %ld";
+"runningCounts.help" = "从两项任务开始显示，等待输入或授权的任务不计入。";

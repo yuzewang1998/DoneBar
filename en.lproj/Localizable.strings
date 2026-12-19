@@ -124,3 +124,11 @@
 "sounds" = "Sounds";
 "sound.follow" = "Use default";
 "peon.preview" = "Preview voice";
+"runningCounts" = "Running tasks";
+"runningCounts.off" = "Off";
+"runningCounts.perApp" = "Per app";
+"runningCounts.total" = "Total only";
+"runningCounts.both" = "Both";
+"runningCounts.sum" = "%ld total";
+"runningCounts.busy" = "%ld running";
+"runningCounts.help" = "Counts active tasks, excluding those waiting for input or approval. Numbers appear from two tasks.";

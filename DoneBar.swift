@@ -82,19 +82,72 @@ extension Source {
     }
 }
 
+// A monochrome robot with a transparent visor. The menu bar supplies
+// the foreground color, including when the status button is highlighted.
+private enum MenuMark {
+    static func check(in rect:NSRect, weight:CGFloat, color:NSColor) {
+        let tick = NSBezierPath()
+        tick.move(to:NSPoint(x:rect.minX,y:rect.minY+rect.height*0.44))
+        tick.line(to:NSPoint(x:rect.minX+rect.width*0.37,y:rect.minY))
+        tick.line(to:NSPoint(x:rect.maxX,y:rect.maxY))
+        tick.lineWidth = weight
+        tick.lineCapStyle = .round
+        tick.lineJoinStyle = .round
+        color.setStroke()
+        tick.stroke()
+    }
+
+    static let idle:NSImage = {
+        let image = NSImage(size:NSSize(width:20,height:20),flipped:false) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.beginTransparencyLayer(auxiliaryInfo:nil)
+            NSColor.black.setFill()
+            func rounded(_ rect:NSRect,_ radius:CGFloat) {
+                NSBezierPath(roundedRect:rect,xRadius:radius,yRadius:radius).fill()
+            }
+            rounded(NSRect(x:9,y:14,width:2,height:4),1)
+            NSBezierPath(ovalIn:NSRect(x:8,y:16,width:4,height:4)).fill()
+            rounded(NSRect(x:0,y:6,width:20,height:5),1.6)
+            rounded(NSRect(x:2,y:2,width:16,height:13),4.5)
+            context.setBlendMode(.destinationOut)
+            rounded(NSRect(x:4,y:5,width:12,height:7),3)
+            context.setBlendMode(.normal)
+            for x:CGFloat in [6,12] {
+                rounded(NSRect(x:x,y:6.5,width:2,height:4),1)
+            }
+            context.endTransparencyLayer()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "DoneBar"
+        return image
+    }()
+}
+
+enum RunningCounts:String, CaseIterable {
+    case off, perApp, total, both
+    var showsApps:Bool { self == .perApp || self == .both }
+    var showsTotal:Bool { self == .total || self == .both }
+    var title:String { tr("runningCounts." + rawValue) }
+}
+
 // Each app occupies one slot. Its own pending alerts take precedence over motion.
 struct StatusLine {
     struct Entry {
         let source: Source
         let count: Int
         let active: Bool
+        let jobs: Int
+        let showBadge: Bool
         let waiting: Int
         let unread: Int
         var name: String { source.app }
         var iconWidth: CGFloat {
+            if showBadge { return jobs < 10 ? 27 : (jobs < 100 ? 33 : 37) }
             if waiting > 0 { return 27 }
-            if unread > 0 { return 24 }
-            return count == 0 ? 20 : count == 1 ? 24 : (count < 10 ? 29 : 36)
+            if count > 1 { return count < 10 ? 35 : (count < 100 ? 41 : 47) }
+            if count == 1 { return 27 }
+            return unread > 0 ? 24 : 20
         }
         var actionable: Bool { waiting > 0 || unread > 0 || count > 0 }
         var description: String {
@@ -106,6 +159,14 @@ struct StatusLine {
         }
     }
     let entries: [Entry]
+    let countMode: RunningCounts
+    var runningTotal:Int { entries.reduce(0) { $0 + $1.jobs } }
+    var totalLabel:String? {
+        guard countMode.showsTotal, runningTotal > 1 else { return nil }
+        // Avoid repeating the same number next to a single busy app.
+        if entries.contains(where:{ $0.showBadge && $0.jobs == runningTotal }) { return nil }
+        return String(runningTotal)
+    }
     var spinning: Bool { entries.contains { $0.active } }
     var waitingTotal: Int { entries.reduce(0) { $0 + $1.waiting } }
     var requestTitle: String {
@@ -118,28 +179,37 @@ struct StatusLine {
         var labels = [String]()
         if waitingTotal > 0 { labels.append(requestTitle) }
         if entries.contains(where: { $0.count > 0 && $0.waiting == 0 && $0.unread == 0 }) { labels.append(tr("done")) }
+        if let totalLabel { labels.append(totalLabel) }
         return labels.joined(separator:" · ")
     }
-    init(_ counts: [Source:Int], active: [Source:Int] = [:], waiting: [Source:Int] = [:], pins:[Source:Int] = [:]) {
+    init(_ counts: [Source:Int], active: [Source:Int] = [:], waiting: [Source:Int] = [:], pins:[Source:Int] = [:], countMode:RunningCounts = .off) {
+        self.countMode = countMode
         entries = Source.apps.compactMap { source in
             let count = counts[source,default:0]
             let questions = waiting[source,default:0]
-            let running = questions == 0 && count == 0 && active[source,default:0] > 0
+            let jobs = max(0,active[source,default:0])
+            let running = questions == 0 && count == 0 && jobs > 0
             guard count > 0 || running || questions > 0 else { return nil }
             let unread = min(count,pins[source,default:0])
-            return Entry(source:source, count:count-unread, active:running, waiting:questions, unread:unread)
+            return Entry(source:source, count:count-unread, active:running, jobs:jobs,
+                         showBadge:running && countMode.showsApps && jobs > 1,
+                         waiting:questions, unread:unread)
         }
     }
-    var text: String { entries.map(\.description).joined(separator:" · ") }
+    var text: String { (entries.map(\.description) + [totalLabel].compactMap { $0 }).joined(separator:" · ") }
     var details: String {
-        entries.map { item in
+        var lines = entries.map { item in
             var state = [String]()
             if item.waiting > 0 { state.append(item.source == .gravity ? waitingLabel(item.waiting,source:.gravity) : tr("detail.waiting",item.waiting)) }
             if item.unread > 0 { state.append(tr("detail.unread",item.unread)) }
-            if item.active { state.append(tr("working")) }
+            if countMode != .off && item.jobs > 0 {
+                state.append(tr("runningCounts.busy",item.jobs))
+            } else if item.active { state.append(tr("working")) }
             if item.count > 0 { state.append(tr("detail.count",item.count)) }
             return item.source.label + " · " + state.joined(separator:" · ")
-        }.joined(separator:"\n")
+        }
+        if totalLabel != nil { lines.append(tr("runningCounts.sum",runningTotal)) }
+        return lines.joined(separator:"\n")
     }
 
     // The icon strip has variable-width badges and a four-point gap.
@@ -176,6 +246,15 @@ struct StatusLine {
                     NSColor(srgbRed:0.13,green:0.62,blue:1,alpha:1).setStroke()
                     arc.stroke()
                 }
+                if item.showBadge {
+                    let badge = NSRect(x:x+14,y:0,width:widths[i]-14,height:13)
+                    NSColor(srgbRed:0.03,green:0.37,blue:0.76,alpha:1).setFill()
+                    NSBezierPath(roundedRect:badge,xRadius:6.5,yRadius:6.5).fill()
+                    let label = NSAttributedString(string:item.jobs > 99 ? "99+" : String(item.jobs),attributes:[
+                        .font:NSFont.monospacedDigitSystemFont(ofSize:item.jobs > 99 ? 9 : 10,weight:.bold),
+                        .foregroundColor:NSColor.white])
+                    label.draw(at:NSPoint(x:badge.midX-label.size().width/2,y:badge.midY-label.size().height/2))
+                }
                 if item.waiting > 0 {
                     let badge = NSRect(x:x+13,y:0,width:14,height:14)
                     NSColor(srgbRed:0.94,green:0.41,blue:0.02,alpha:1).setFill()
@@ -192,29 +271,21 @@ struct StatusLine {
                     NSColor(srgbRed:0.0,green:0.48,blue:1,alpha:1).setFill()
                     NSBezierPath(ovalIn:dot.insetBy(dx:0.9,dy:0.9)).fill()
                 }
-                if item.waiting == 0 && item.count > 0 && (item.count == 1 || item.unread > 0) {
-                    let circle = NSBezierPath(ovalIn:NSRect(x:x+13,y:0,width:11,height:11))
-                    NSColor(srgbRed:0.01,green:0.55,blue:0.39,alpha:1).setFill()
-                    circle.fill()
-                    let mark = NSBezierPath()
-                    mark.move(to:NSPoint(x:x+15.8,y:5.5))
-                    mark.line(to:NSPoint(x:x+17.9,y:3.5))
-                    mark.line(to:NSPoint(x:x+21.4,y:7.6))
-                    mark.lineWidth = 1.45
-                    mark.lineCapStyle = .round
-                    mark.lineJoinStyle = .round
-                    NSColor.white.setStroke()
-                    mark.stroke()
-                } else if item.waiting == 0 && item.count > 1 {
-                    let number = item.count > 99 ? "99+" : String(item.count)
-                    let attr: [NSAttributedString.Key:Any] = [
-                        .font:NSFont.monospacedDigitSystemFont(ofSize:item.count > 99 ? 9 : 10,weight:.bold),
-                        .foregroundColor:NSColor.white]
-                    let badge = NSRect(x:x+15,y:2,width:widths[i]-15,height:16)
-                    NSColor(srgbRed:0.01,green:0.48,blue:0.37,alpha:1).setFill()
-                    NSBezierPath(roundedRect:badge,xRadius:7,yRadius:7).fill()
-                    let label = NSAttributedString(string:number,attributes:attr)
-                    label.draw(at:NSPoint(x:badge.midX-label.size().width/2,y:badge.midY-label.size().height/2))
+                if item.waiting == 0 && item.count > 0 {
+                    let badge = NSRect(x:x+12,y:0,width:widths[i]-12,height:15)
+                    let shape = NSBezierPath(roundedRect:badge,xRadius:7.5,yRadius:7.5)
+                    NSColor.white.setFill()
+                    shape.fill()
+                    NSColor(srgbRed:0.0,green:0.53,blue:0.37,alpha:1).setFill()
+                    NSBezierPath(roundedRect:badge.insetBy(dx:0.8,dy:0.8),xRadius:6.7,yRadius:6.7).fill()
+                    MenuMark.check(in:NSRect(x:badge.minX+4,y:4.8,width:7,height:5.5),weight:1.9,color:.white)
+                    if item.count > 1 {
+                        let number = item.count > 99 ? "99+" : String(item.count)
+                        let label = NSAttributedString(string:number,attributes:[
+                            .font:NSFont.monospacedDigitSystemFont(ofSize:item.count > 99 ? 9 : 10,weight:.bold),
+                            .foregroundColor:NSColor.white])
+                        label.draw(at:NSPoint(x:badge.minX+13,y:badge.midY-label.size().height/2))
+                    }
                 }
                 x += widths[i] + 4
             }
@@ -790,6 +861,7 @@ final class Inbox: ObservableObject {
         let hasPack = prefs.bool(forKey:"usePack")
         worker = savedVoice ?? (hasPack || !hasRing)
         audioPreferences = prefs
+        runningCounts = prefs.string(forKey:"runningCounts").flatMap(RunningCounts.init(rawValue:)) ?? .off
         appSounds = prefs.dictionary(forKey:"appSounds") as? [String:String] ?? [:]
         let synth = prefs.object(forKey:"syntheticPeon") as? Bool
             ?? (savedVoice == nil && !hasRing && !hasPack)
@@ -924,6 +996,12 @@ final class Inbox: ObservableObject {
     }
     enum SettingsTab:String,CaseIterable { case apps, display, sounds }
     @Published var tab = SettingsTab.apps
+    @Published private(set) var runningCounts:RunningCounts
+    func selectRunningCounts(_ mode:RunningCounts) {
+        runningCounts = mode
+        audioPreferences.set(mode.rawValue,forKey:"runningCounts")
+        update()
+    }
     @Published var showProgress = defaults.object(forKey:"showProgress") as? Bool ?? true
     @Published var matches = [Source:AppMatch]()
     @Published var matching = false
@@ -963,13 +1041,13 @@ final class Inbox: ObservableObject {
     var statusLine: StatusLine {
         if demo && total == 0 && waitingTotal == 0, let example = Source.apps.first(where:{ !disabled.contains($0) }) {
             if demoPhase == 0 && showProgress {
-                let active = Source.apps.filter { !disabled.contains($0) }.map { ($0,1) }
-                return StatusLine([:],active:Dictionary(uniqueKeysWithValues:active))
+                let active = Source.apps.filter { !disabled.contains($0) }.map { ($0,$0 == example ? 2 : 1) }
+                return StatusLine([:],active:Dictionary(uniqueKeysWithValues:active),countMode:runningCounts)
             }
             if demoPhase == 1 && example == .codex { return StatusLine([:],waiting:[.codex:1]) }
             return StatusLine([example:1],pins:demoPhase == 2 ? [:] : [example:1])
         }
-        return StatusLine(unread,active:showProgress ? visibleRunning : [:],waiting:visibleWaiting,pins:pinCounts)
+        return StatusLine(unread,active:showProgress ? visibleRunning : [:],waiting:visibleWaiting,pins:pinCounts,countMode:runningCounts)
     }
     private(set) var requests = Set<DesktopThread>()
     private var seenAt = [DesktopThread:Date]()
@@ -1470,6 +1548,19 @@ struct Panel: View {
             }.menuStyle(.borderlessButton).fixedSize().padding(.trailing,47).disabled(!box.flash)
         }
     }
+    private var runningCountsRow:some View {
+        HStack {
+            Text(tr("runningCounts"))
+            Spacer(minLength:4)
+            Menu {
+                Picker(tr("runningCounts"),selection:Binding(get:{box.runningCounts},set:box.selectRunningCounts)) {
+                    ForEach(RunningCounts.allCases,id:\.self) { mode in Text(mode.title).tag(mode) }
+                }.pickerStyle(.inline)
+            } label: {
+                Text(box.runningCounts.title).font(.system(size:12))
+            }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel(tr("runningCounts"))
+        }.frame(height:21).disabled(!box.showProgress).help(tr("runningCounts.help"))
+    }
     private var configuration: some View {
         VStack(spacing:7) {
             HStack(spacing:2) {
@@ -1494,8 +1585,9 @@ struct Panel: View {
                     ForEach(Source.apps,id:\.self) { source in appSoundRow(source) }
                 }.padding(.horizontal,3)
             } else if box.tab == .display {
-                VStack(spacing:9) {
+                VStack(spacing:4) {
                     Toggle(tr("progress"),isOn:Binding(get:{box.showProgress},set:{box.showProgress=$0; defaults.set($0,forKey:"showProgress"); box.update()}))
+                    runningCountsRow
                     Toggle(tr("names"),isOn:Binding(get:{!box.compact},set:{box.compact = !$0; defaults.set(!$0,forKey:"compact"); box.update()}))
                     Divider()
                     flashRow
@@ -1536,8 +1628,9 @@ struct Panel: View {
         if let count = box.unread[source], count > 0 {
             return tr("done.tasks",count)
         }
-        if box.visibleRunning[source] != nil {
-            let current = tr("working")
+        if let jobs = box.visibleRunning[source] {
+            let current = box.showProgress && box.runningCounts.showsApps && jobs > 1
+                ? tr("runningCounts.busy",jobs) : tr("working")
             if let date = box.dates[source], Calendar.current.isDateInToday(date) {
                 return current + " · " + tr("done.time",date.formatted(Date.FormatStyle(date:.omitted,time:.shortened).locale(Locale(identifier:AppLanguage.current.resolved().rawValue))))
             }
@@ -1696,7 +1789,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var frameKey = ""
     private func animate(_ line: StatusLine, button: NSStatusBarButton) {
         let animate = line.spinning && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let key = line.details + (animate ? "/spin" : "/still")
+        let key = line.countMode.rawValue + "/" + line.details + (animate ? "/spin" : "/still")
         if frameKey == key { return }
         frameKey = key
         spinTimer?.invalidate()
@@ -1821,14 +1914,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         presenter.sync(box)
         let line = box.statusLine
         let busy = !line.entries.isEmpty
-        let symbol = busy ? "checkmark.circle.fill" : (box.disabled.count == Source.apps.count ? "pause.circle" : "bubble.left")
-        let config = NSImage.SymbolConfiguration(pointSize:15, weight:.medium)
-        var image = (NSImage(systemSymbolName:symbol,accessibilityDescription:"DoneBar") ??
-                     NSImage(systemSymbolName:"checkmark.circle",accessibilityDescription:"DoneBar"))?.withSymbolConfiguration(config)
-        if busy {
-            image = image?.withSymbolConfiguration(.init(paletteColors:[NSColor.systemGreen]))
-            image?.isTemplate = false
-        } else { image?.isTemplate = true }
         let showIcons = box.compact && busy
         let titleText = showIcons ? line.compactTitle : line.text
         let title = (box.demo ? (titleText.isEmpty ? tr("demo") : tr("demo") + " · ") : "") + titleText
@@ -1836,7 +1921,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             animate(line,button:button)
         } else {
             animate(StatusLine([:]),button:button)
-            button.image = image
+            if busy {
+                let config = NSImage.SymbolConfiguration(pointSize:16,weight:.semibold)
+                    .applying(.init(paletteColors:[.systemGreen]))
+                let check = NSImage(systemSymbolName:"checkmark.circle.fill",accessibilityDescription:"DoneBar")?.withSymbolConfiguration(config)
+                check?.isTemplate = false
+                button.image = check ?? MenuMark.idle
+            } else if box.disabled.count == Source.apps.count {
+                button.image = NSImage(systemSymbolName:"pause.circle",accessibilityDescription:"DoneBar")?
+                    .withSymbolConfiguration(.init(pointSize:15,weight:.medium))
+            } else {
+                button.image = MenuMark.idle
+            }
         }
         button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
         button.title = title.isEmpty ? "" : " " + title
@@ -1966,6 +2062,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         precondition(AppLanguage.system.resolved(["fr-FR","en-US"]) == .english)
         precondition(AppLanguage.system.resolved(["de-DE"]) == .english)
         precondition(AppLanguage.english.resolved(["zh-CN"]) == .english)
+        box.selectRunningCounts(.off)
         box.sound = false
         box.hoverSeconds = 5
         box.disabled = []
@@ -2339,6 +2436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 box.setOverride(.synth(.peasant),for:.code)
                 box.setOverride(.synth(.brewmaster),for:.gravity)
             }
+            if mode == "preferences" { box.selectRunningCounts(.both) }
             let originalPins = box.pinned
             box.sound = box.tab == .sounds
             box.worker = box.tab == .sounds
@@ -2362,6 +2460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 try! bitmap.representation(using:.png,properties:[:])!.write(to: URL(fileURLWithPath:"work/\(prefix)\(mode).png"))
             }
         }
+        box.selectRunningCounts(.off)
         box.sound = false
         box.hoverSeconds = 5
         print("PASS English and Chinese, system fallback, live language switch and preserved pins")
@@ -2438,6 +2537,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         box.showProgress = true
         print("PASS hide progress without muting important notices")
         print("PASS identical spinner image and labels with one or many jobs")
+        do {
+            let busy:[Source:Int] = [.codex:3,.code:2]
+            let plain = StatusLine([:],active:busy)
+            let perApp = StatusLine([:],active:busy,countMode:.perApp)
+            let sum = StatusLine([:],active:busy,countMode:.total)
+            let both = StatusLine([:],active:busy,countMode:.both)
+            precondition(plain.totalLabel == nil && !plain.entries.contains(where:\.showBadge))
+            precondition(perApp.entries.filter(\.showBadge).map(\.jobs) == [3,2] && perApp.totalLabel == nil)
+            precondition(!sum.entries.contains(where:\.showBadge) && sum.compactTitle == "5")
+            precondition(both.entries.allSatisfy(\.showBadge) && both.compactTitle == "5" && both.text.hasSuffix("5"))
+            precondition(both.details.contains("Codex · 运行中 3") && both.details.contains("Claude · 运行中 2"))
+            let oneApp = StatusLine([:],active:[.codex:3],countMode:.both)
+            precondition(oneApp.totalLabel == nil && oneApp.entries.first?.showBadge == true)
+            let twoSingles = StatusLine([:],active:[.code:1,.gravity:1],countMode:.both)
+            precondition(twoSingles.compactTitle == "2" && !twoSingles.entries.contains(where:\.showBadge))
+            for mode in RunningCounts.allCases {
+                let one = StatusLine([:],active:[.code:1],countMode:mode)
+                precondition(!one.entries[0].showBadge && one.totalLabel == nil)
+            }
+            let notice = StatusLine([.code:1],active:[.codex:12,.code:2],waiting:[.gravity:1],pins:[.code:1],countMode:.both)
+            precondition(notice.runningTotal == 14 && notice.entries.filter(\.showBadge).map(\.source) == [.codex])
+            precondition(notice.compactTitle == "待授权 · 14")
+            let originalLanguage = AppLanguage.current
+            AppLanguage.current = .english
+            precondition(sum.compactTitle == "5" && both.compactTitle == "5")
+            precondition(both.text.hasSuffix(" · 5") && both.details.hasSuffix("5 total"))
+            precondition(notice.compactTitle.hasSuffix(" · 14") && notice.text.hasSuffix(" · 14"))
+            AppLanguage.current = originalLanguage
+            print("PASS numeric menu totals in English and Chinese, including mixed alerts")
+            precondition(notice.iconTarget(at:32) == nil && notice.iconTarget(at:38) == .code && notice.iconTarget(at:66) == .gravity)
+            precondition(plain.icons(box.icons).size == sum.icons(box.icons).size)
+            precondition(both.icons(box.icons).size.width > plain.icons(box.icons).size.width)
+            let sameWidth = StatusLine([:],active:[.codex:2,.code:3],countMode:.both)
+            precondition(sameWidth.details != both.details && sameWidth.icons(box.icons).tiffRepresentation != both.icons(box.icons).tiffRepresentation)
+            print("PASS off, per-app, total, both, single jobs, equal totals, mixed alerts and click geometry")
+            let settings = Inbox(audioPreferences:prefs)
+            settings.selectRunningCounts(.both)
+            let check = Inbox(audioPreferences:prefs)
+            check.disabled = [.gravity]
+            check.sound = false
+            check.flash = false
+            check.showProgress = true
+            check.receive([],counts:[:],failures:[],active:[.code:1,.cowork:2,.codex:2,.gravity:7])
+            precondition(check.statusLine.compactTitle == "5" && check.statusLine.entries.map(\.jobs) == [2,3])
+            check.showProgress = false
+            precondition(check.statusLine.runningTotal == 0 && check.statusLine.compactTitle.isEmpty)
+            check.showProgress = true
+            check.receive([],counts:[:],failures:[],active:[.codex:1])
+            precondition(check.statusLine.totalLabel == nil && !check.statusLine.entries[0].showBadge)
+            settings.selectRunningCounts(.off)
+            print("PASS saved count mode, Claude grouping, disabled apps, progress toggle and counts shrinking")
+            let preview = VStack(alignment:.leading,spacing:9) {
+                ForEach([perApp,sum,both,notice].indices,id:\.self) { i in
+                    let line = [perApp,sum,both,notice][i]
+                    HStack(spacing:6) {
+                        Text(line.countMode.title).foregroundStyle(.secondary).frame(width:82,alignment:.leading)
+                        Image(nsImage:line.icons(box.icons,frame:2))
+                        if !line.compactTitle.isEmpty { Text(line.compactTitle) }
+                    }
+                }
+            }.font(.system(size:12,weight:.medium)).padding(12).background(Color(white:0.15))
+            let render = ImageRenderer(content:preview.environment(\.colorScheme,.dark))
+            render.scale = 2
+            let result = NSBitmapImageRep(cgImage:render.cgImage!)
+            try! result.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"work/counts.png"))
+        }
         let motion = StatusLine([:],active:[.codex:2,.gravity:1])
         box.receive([.code,.codex],counts:box.counts,failures:[],active:[.codex:2,.gravity:1],waiting:[.codex:1])
         precondition(box.statusLine.entries.filter(\.active).map(\.source) == [.gravity] && box.statusLine.entries.count == 3)
@@ -2554,6 +2719,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         sequencePreview.scale = 2
         let png = NSBitmapImageRep(cgImage:sequencePreview.cgImage!)
         try! png.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"work/priority.png"))
+        do {
+            let mark = MenuMark.idle
+            precondition(mark.isTemplate)
+            let finished = StatusLine([.codex:1,.code:3,.gravity:12])
+            let combined = StatusLine([.code:2],pins:[.code:1])
+            let badgeWidth = finished.entries[0].iconWidth
+            precondition(finished.iconTarget(at:badgeWidth-1) == .codex)
+            precondition(finished.iconTarget(at:badgeWidth+1) == nil)
+            precondition(finished.iconTarget(at:badgeWidth+5) == .code)
+            precondition(finished.iconTarget(at:finished.icons(box.icons).size.width-1) == .gravity)
+            for scale in [1,2] {
+                let row = VStack(spacing:0) {
+                    ForEach([false,true],id:\.self) { dark in
+                        HStack(spacing:13) {
+                            Image(nsImage:mark).renderingMode(.template).foregroundStyle(dark ? Color.white : Color.black)
+                            Divider().frame(height:16)
+                            Image(nsImage:finished.icons(box.icons))
+                            Divider().frame(height:16)
+                            Image(nsImage:combined.icons(box.icons))
+                        }.padding(.horizontal,14).frame(height:32).background(Color(white:dark ? 0.13 : 0.95))
+                    }
+                }.fixedSize()
+                let renderer = ImageRenderer(content:row)
+                renderer.scale = CGFloat(scale)
+                let bitmap = NSBitmapImageRep(cgImage:renderer.cgImage!)
+                // Both eyes must contrast with the visor in either appearance.
+                for row in [0,32] {
+                    func brightness(_ x:Int,_ y:Int) -> CGFloat {
+                        bitmap.colorAt(x:(14+x)*scale,y:(row+6+y)*scale)!.usingColorSpace(.deviceRGB)!.redComponent
+                    }
+                    let visor = brightness(10,11)
+                    for x in [7,13] { precondition(abs(brightness(x,11)-visor) > 0.45) }
+                }
+                let bytes = bitmap.representation(using:.png,properties:[:])!
+                try! bytes.write(to:URL(fileURLWithPath:"work/marks-\(scale).png"))
+            }
+            print("PASS idle robot and completion badges at 1x and 2x, including enlarged click targets")
+        }
         var frames = Set<Data>()
         for phase in 0..<16 {
             let v = Image(nsImage:motion.icons(box.icons,frame:phase)).padding(6).background(Color(white:0.17))
